@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Leah's Calendar</title>
+  <meta name="description" content="A simple month calendar for notes.">
+  <meta name="theme-color" content="#C72850">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Leah's Calendar">
+  <meta name="application-name" content="Leah's Calendar">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png" sizes="192x192">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <p class="brand">
+        <svg class="blossom" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="2.2" fill="#C72850"/>
+          <ellipse cx="12" cy="6.2" rx="3.1" ry="4.2" fill="#E58AA3"/>
+          <ellipse cx="12" cy="17.8" rx="3.1" ry="4.2" fill="#D9A0E0"/>
+          <ellipse cx="6.2" cy="12" rx="4.2" ry="3.1" fill="#F0A3B6"/>
+          <ellipse cx="17.8" cy="12" rx="4.2" ry="3.1" fill="#C9B6F0"/>
+          <ellipse cx="7.6" cy="7.6" rx="3" ry="3.4" transform="rotate(-45 7.6 7.6)" fill="#FFD0DC"/>
+          <ellipse cx="16.4" cy="7.6" rx="3" ry="3.4" transform="rotate(45 16.4 7.6)" fill="#E8D4F8"/>
+        </svg>
+        Leah's Calendar
+      </p>
+      <div class="month-row">
+        <button type="button" id="prevBtn" class="nav-btn" aria-label="Previous month">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 L8 12 L15 19" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <h1 id="monthTitle">Month</h1>
+        <button type="button" id="nextBtn" class="nav-btn" aria-label="Next month">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 L16 12 L9 19" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <button type="button" id="todayBtn" class="today-btn">Today</button>
+    </header>
+    <main>
+      <div class="cal-card">
+        <div class="weekdays" aria-hidden="true">
+          <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+        </div>
+        <div id="grid" class="grid" role="grid" aria-labelledby="monthTitle"></div>
+      </div>
+      <div class="hint-row">
+        <p class="hint">Tap a day to add a note</p>
+        <button type="button" id="backupBtn" class="backup-btn">Backup</button>
+      </div>
+    </main>
+  </div>
+
+  <div id="overlay" class="overlay" hidden>
+    <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="handle" aria-hidden="true"></div>
+      <h2 id="sheetTitle">Date</h2>
+      <label for="noteInput" class="sr-only">Note for this date</label>
+      <textarea id="noteInput" maxlength="280" rows="5" placeholder="Add a short note…"></textarea>
+      <div class="actions">
+        <button type="button" id="cancelBtn" class="btn ghost">Cancel</button>
+        <button type="button" id="clearBtn" class="btn danger">Clear</button>
+        <button type="button" id="saveBtn" class="btn primary">Save</button>
+      </div>
+    </div>
+
+    <div id="backupSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="backupTitle" hidden>
+      <div class="handle" aria-hidden="true"></div>
+      <h2 id="backupTitle">Backup</h2>
+      <p id="backupLead" class="backup-lead">Save a copy of your notes, or restore a backup.</p>
+      <p id="backupStatus" class="backup-status" hidden></p>
+      <div id="backupMainActions" class="backup-actions">
+        <button type="button" id="exportBtn" class="btn primary">Save backup</button>
+        <button type="button" id="importBtn" class="btn ghost">Restore backup</button>
+        <button type="button" id="backupCloseBtn" class="btn ghost">Close</button>
+      </div>
+      <div id="restoreChoices" class="backup-actions" hidden>
+        <button type="button" id="mergeBtn" class="btn primary">Merge</button>
+        <button type="button" id="replaceBtn" class="btn danger">Replace</button>
+        <button type="button" id="restoreCancelBtn" class="btn ghost">Cancel</button>
+      </div>
+      <div id="replaceConfirm" class="backup-actions" hidden>
+        <button type="button" id="replaceYesBtn" class="btn danger">Replace</button>
+        <button type="button" id="replaceNoBtn" class="btn ghost">Cancel</button>
+      </div>
+      <input id="importFile" type="file" accept="application/json,.json" class="sr-only" tabindex="-1">
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
