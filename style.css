@@ -124,23 +124,71 @@ body {
   outline-offset: 2px;
 }
 
+.cta-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  margin: 10px auto 6px;
+}
+
 .today-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
-  margin: 10px auto 14px;
+  min-height: 52px;
+  padding: 0 20px;
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--coral);
+  font-size: 0.95rem;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1.5px rgba(199, 40, 80, 0.3), 0 4px 12px rgba(199, 40, 80, 0.12);
+}
+.today-btn:hover { background: var(--blush); }
+.today-btn:active { transform: scale(0.98); }
+
+.speak-btn {
+  font-family: inherit;
+  cursor: pointer;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
   padding: 0 22px;
   border-radius: 999px;
   background: var(--coral);
   color: var(--white);
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 700;
-  box-shadow: 0 6px 16px rgba(199, 40, 80, 0.28);
+  box-shadow: 0 6px 16px rgba(199, 40, 80, 0.3);
+  -webkit-tap-highlight-color: transparent;
 }
+.speak-btn:hover { background: var(--coral-hover); }
+.speak-btn:active { transform: scale(0.98); }
+.speak-btn.listening, .mic-btn.listening {
+  background: var(--lavender);
+  color: var(--white);
+  animation: pulse 1.4s ease-out infinite;
+}
+.speak-btn:focus-visible, .mic-btn:focus-visible, .toast-undo:focus-visible {
+  outline: 2px solid var(--lavender);
+  outline-offset: 2px;
+}
+.mic-icon { width: 22px; height: 22px; flex: 0 0 22px; }
 
-.today-btn:hover { background: var(--coral-hover); }
-.today-btn:active { transform: scale(0.98); }
+.speak-caption {
+  margin: 0 auto 12px;
+  max-width: 330px;
+  min-height: 1.3em;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  color: var(--muted);
+  text-align: center;
+}
+.speak-caption strong { color: var(--ink); }
 
 .cal-card {
   background: var(--white);
@@ -189,6 +237,8 @@ body {
   font-weight: 600;
 }
 
+.pill-row { display: flex; gap: 10px; justify-content: center; }
+
 .backup-btn {
   font-family: inherit;
   cursor: pointer;
@@ -205,6 +255,7 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 .backup-btn:hover { background: var(--lavender-mist); }
+.sync-pill.on::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--sage); vertical-align: 1px; }
 .backup-btn:active { transform: scale(0.98); }
 .backup-btn:focus-visible {
   outline: 2px solid var(--lavender);
@@ -264,6 +315,8 @@ body {
 .day.today.has-note {
   background: var(--today-wash);
 }
+
+.day.chosen:not(.today):not(.selected) { box-shadow: inset 0 0 0 1.5px rgba(106, 75, 168, 0.45); }
 
 .day.selected {
   box-shadow: inset 0 0 0 2px var(--lavender);
@@ -455,6 +508,108 @@ body.sheet-open { overflow: hidden; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sheet, .nav-btn, .today-btn, .backup-btn, .btn { animation: none; transition: none; }
+  .sheet, .nav-btn, .today-btn, .backup-btn, .btn, .toast, .speak-btn, .mic-btn { animation: none !important; transition: none; }
   .nav-btn:active, .today-btn:active, .backup-btn:active { transform: none; }
 }
+
+/* ---- mic button in the note sheet ---- */
+.mic-btn {
+  font-family: inherit;
+  cursor: pointer;
+  border: 0;
+  width: 100%;
+  min-height: 52px;
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 999px;
+  background: var(--lavender-soft);
+  color: var(--lavender);
+  font-size: 1rem;
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+}
+.mic-btn:hover { background: #dccff3; }
+.mic-btn.listening:hover { background: var(--lavender); }
+.mic-status {
+  margin: 10px 4px 0;
+  font-size: 0.88rem;
+  line-height: 1.4;
+  color: var(--coral);
+  font-weight: 600;
+  text-align: center;
+}
+
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(106, 75, 168, 0.5); }
+  70% { box-shadow: 0 0 0 14px rgba(106, 75, 168, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(106, 75, 168, 0); }
+}
+
+/* ---- toast ---- */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 40;
+  width: calc(100% - 32px);
+  max-width: 398px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 8px 18px;
+  min-height: 56px;
+  border-radius: 20px;
+  background: var(--ink);
+  color: var(--white);
+  font-size: 0.92rem;
+  line-height: 1.35;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(42, 24, 72, 0.35);
+  animation: slideUp 0.2s ease-out;
+}
+.toast.error { background: #8E1D3E; }
+.toast-undo {
+  font-family: inherit;
+  cursor: pointer;
+  border: 0;
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 64px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--coral);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+/* ---- sync sheet ---- */
+.field { display: block; margin: 0 0 10px; }
+.field span { display: block; margin: 0 0 4px 4px; font-size: 0.8rem; font-weight: 700; color: var(--lavender); }
+.field input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 1rem;
+  color: var(--ink);
+  background: var(--lavender-mist);
+  border: 2px solid var(--lavender-soft);
+  border-radius: 14px;
+  outline: none;
+}
+.field input:focus { border-color: var(--lavender); background: var(--white); box-shadow: 0 0 0 3px rgba(106, 75, 168, 0.18); }
+.sync-status { margin: 4px 4px 0; font-size: 0.92rem; line-height: 1.4; font-weight: 600; color: var(--sage); }
+.sync-status.error { color: var(--coral); }
+.sync-last { margin: 2px 4px 0; font-size: 0.82rem; color: var(--muted); }
+#syncSheet .backup-actions { margin-top: 14px; }
+.two-up { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#syncSheet .backup-lead { margin-bottom: 12px; font-size: 0.88rem; }
+#syncTitle { margin: 0 0 8px; font-size: 1.15rem; color: var(--ink); text-align: center; }
+#backupTitle { margin: 0 0 8px; font-size: 1.15rem; color: var(--ink); text-align: center; }
+.sheet { max-height: 100dvh; overflow-y: auto; }

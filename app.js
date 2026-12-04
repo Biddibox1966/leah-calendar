@@ -1,118 +1,101 @@
 (() => {
-  const STORAGE_KEY = "leahcal:v1:notes";
+  const L = window.LeahLib;
+  const V1_KEY = "leahcal:v1:notes";        // plain { date: text } mirror, kept so an older cached version never loses notes
+  const V2_KEY = "leahcal:v2:notes";        // canonical { date: { text, updated, deleted? } }
+  const CFG_KEY = "leahcal:v2:sync";        // { enabled, token, repo, path }  (token lives ONLY here, never in code)
+  const STATE_KEY = "leahcal:v2:syncstate"; // { sha, lastSynced, status, message, dirty }
+  const DEFAULT_REPO = "Biddibox1966/leah-calendar-notes";
+  const DEFAULT_PATH = "notes.json";
   const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-  const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+  const WD_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const MON_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const BACKUP_ERROR = "This file isn't a valid Leah's Calendar backup. Nothing was changed.";
+  const TOAST_MS = 6000;
+  const SYNC_POLL_MS = 60000;
+  // Sync is built but switched OFF for now (Leah chose to wait a week). While false: no Sync button, no network calls.
+  // To turn it on: set this to true.
+  const SYNC_ENABLED = window.__TEST_SYNC_ENABLED === true || false;
 
-  const monthTitle = document.getElementById("monthTitle");
-  const grid = document.getElementById("grid");
-  const prevBtn = document.getElementById("prevBtn");
-  const nextBtn = document.getElementById("nextBtn");
-  const todayBtn = document.getElementById("todayBtn");
-  const backupBtn = document.getElementById("backupBtn");
-  const overlay = document.getElementById("overlay");
-  const sheet = document.getElementById("sheet");
-  const sheetTitle = document.getElementById("sheetTitle");
-  const noteInput = document.getElementById("noteInput");
-  const cancelBtn = document.getElementById("cancelBtn");
-  const clearBtn = document.getElementById("clearBtn");
-  const saveBtn = document.getElementById("saveBtn");
-  const backupSheet = document.getElementById("backupSheet");
-  const backupTitle = document.getElementById("backupTitle");
-  const backupLead = document.getElementById("backupLead");
-  const backupStatus = document.getElementById("backupStatus");
-  const backupMainActions = document.getElementById("backupMainActions");
-  const restoreChoices = document.getElementById("restoreChoices");
-  const replaceConfirm = document.getElementById("replaceConfirm");
-  const exportBtn = document.getElementById("exportBtn");
-  const importBtn = document.getElementById("importBtn");
-  const backupCloseBtn = document.getElementById("backupCloseBtn");
-  const mergeBtn = document.getElementById("mergeBtn");
-  const replaceBtn = document.getElementById("replaceBtn");
-  const restoreCancelBtn = document.getElementById("restoreCancelBtn");
-  const replaceYesBtn = document.getElementById("replaceYesBtn");
-  const replaceNoBtn = document.getElementById("replaceNoBtn");
-  const importFile = document.getElementById("importFile");
+  const $ = (id) => document.getElementById(id);
+  const monthTitle = $("monthTitle"), grid = $("grid"), prevBtn = $("prevBtn"), nextBtn = $("nextBtn");
+  const todayBtn = $("todayBtn"), speakBtn = $("speakBtn"), speakLabel = $("speakLabel"), speakCaption = $("speakCaption");
+  const backupBtn = $("backupBtn"), syncBtn = $("syncBtn");
+  const overlay = $("overlay"), sheet = $("sheet"), sheetTitle = $("sheetTitle"), noteInput = $("noteInput");
+  const cancelBtn = $("cancelBtn"), clearBtn = $("clearBtn"), saveBtn = $("saveBtn");
+  const micBtn = $("micBtn"), micLabel = $("micLabel"), micStatus = $("micStatus");
+  const backupSheet = $("backupSheet"), backupLead = $("backupLead"), backupStatus = $("backupStatus");
+  const backupMainActions = $("backupMainActions"), restoreChoices = $("restoreChoices"), replaceConfirm = $("replaceConfirm");
+  const exportBtn = $("exportBtn"), importBtn = $("importBtn"), backupCloseBtn = $("backupCloseBtn");
+  const mergeBtn = $("mergeBtn"), replaceBtn = $("replaceBtn"), restoreCancelBtn = $("restoreCancelBtn");
+  const replaceYesBtn = $("replaceYesBtn"), replaceNoBtn = $("replaceNoBtn"), importFile = $("importFile");
+  const syncSheet = $("syncSheet"), syncToken = $("syncToken"), syncRepo = $("syncRepo"), syncPath = $("syncPath");
+  const syncStatus = $("syncStatus"), syncLast = $("syncLast");
+  const syncSaveBtn = $("syncSaveBtn"), syncTestBtn = $("syncTestBtn"), syncCloseBtn = $("syncCloseBtn"), syncOffBtn = $("syncOffBtn");
+  const toast = $("toast"), toastMsg = $("toastMsg"), toastUndo = $("toastUndo");
 
-  let viewYear;
-  let viewMonth;
-  let selectedKey = null;
+  let viewYear, viewMonth;
+  let selectedKey = null;   // day whose note sheet is open
+  let chosenKey = null;     // last tapped day (or today): where "Speak a note" goes when no date is said
   let lastFocus = null;
-  let sheetMode = null;
+  let activeSheet = null;   // 'note' | 'backup' | 'sync'
   let pendingImport = null;
+  let toastTimer = null;
+  let undoAction = null;
 
   const now = () => (window.__TEST_NOW ? new Date(window.__TEST_NOW) : new Date());
 
+  /* ---------- dates ---------- */
   function dateKey(d) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
-
-  function fromKey(key) {
-    const [y, m, d] = key.split("-").map(Number);
-    return new Date(y, m - 1, d);
-  }
-
-  function isSameDay(a, b) {
-    return a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate();
-  }
-
-  function loadNotes() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return {};
-      const data = JSON.parse(raw);
-      return data && typeof data === "object" ? data : {};
-    } catch {
-      return {};
-    }
-  }
-
-  function saveNotes(notes) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-  }
-
-  function previewText(text) {
-    return String(text || "").replace(/\s+/g, " ").trim();
-  }
-
-  function formatMonth(year, month) {
-    return new Date(year, month, 1).toLocaleDateString("en-AU", {
-      month: "long",
-      year: "numeric"
-    });
-  }
-
+  const fromKey = (key) => { const [y, m, d] = key.split("-").map(Number); return new Date(y, m - 1, d); };
+  const isSameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  function formatMonth(y, m) { return new Date(y, m, 1).toLocaleDateString("en-AU", { month: "long", year: "numeric" }); }
   function formatLongDate(d) {
     const weekday = WEEKDAYS[(d.getDay() + 6) % 7];
-    const rest = d.toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
-    return `${weekday} ${rest}`;
+    return `${weekday} ${d.toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" })}`;
   }
+  function shortDate(key) { const d = fromKey(key); return `${WD_SHORT[(d.getDay() + 6) % 7]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`; }
+  function startOfGrid(y, m) { const first = new Date(y, m, 1); return new Date(y, m, 1 - ((first.getDay() + 6) % 7)); }
 
-  function startOfGrid(year, month) {
-    const first = new Date(year, month, 1);
-    const offset = (first.getDay() + 6) % 7;
-    return new Date(year, month, 1 - offset);
+  /* ---------- storage: v2 model + v1 mirror ---------- */
+  let lastStampMs = 0;
+  function stamp() { // strictly increasing ISO timestamps so two quick edits never tie
+    let ms = Date.now();
+    if (ms <= lastStampMs) ms = lastStampMs + 1;
+    lastStampMs = ms;
+    return new Date(ms).toISOString();
   }
+  const nowIso = () => new Date().toISOString();
 
-  function goToToday() {
-    const t = now();
-    viewYear = t.getFullYear();
-    viewMonth = t.getMonth();
-    render();
+  function readJson(key) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; } }
+  function loadModel() {
+    const v2 = readJson(V2_KEY);
+    if (v2 && typeof v2 === "object" && !Array.isArray(v2)) return v2;
+    const v1 = readJson(V1_KEY);                     // first run after upgrade: migrate, no note lost
+    const model = L.migrateV1(v1 && typeof v1 === "object" ? v1 : {}, nowIso());
+    writeModel(model);
+    return model;
   }
+  function writeModel(model) {
+    localStorage.setItem(V2_KEY, JSON.stringify(model));
+    localStorage.setItem(V1_KEY, JSON.stringify(L.liveNotes(model)));
+  }
+  const loadNotes = () => L.liveNotes(loadModel());
+  function setNoteText(model, key, text) { // text '' => tombstone
+    const t = String(text || "").trim();
+    model[key] = t ? { text: t, updated: stamp() } : { text: "", updated: stamp(), deleted: true };
+  }
+  function saveModelFromEdit(model) { writeModel(model); queueSync(); }
+  const previewText = (t) => String(t || "").replace(/\s+/g, " ").trim();
 
+  /* ---------- render ---------- */
   function render() {
     const notes = loadNotes();
     const today = now();
     monthTitle.textContent = formatMonth(viewYear, viewMonth);
     grid.setAttribute("aria-label", monthTitle.textContent);
     grid.innerHTML = "";
-
     const start = startOfGrid(viewYear, viewMonth);
     for (let i = 0; i < 42; i++) {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
@@ -125,13 +108,12 @@
       btn.setAttribute("role", "gridcell");
       if (d.getMonth() !== viewMonth) btn.classList.add("other");
       if (isSameDay(d, today)) btn.classList.add("today");
+      if (key === chosenKey) btn.classList.add("chosen");
       if (note) btn.classList.add("has-note");
-
       const num = document.createElement("span");
       num.className = "num";
       num.textContent = String(d.getDate());
       btn.appendChild(num);
-
       if (note) {
         const dot = document.createElement("span");
         dot.className = "dot";
@@ -142,256 +124,452 @@
         preview.textContent = note;
         btn.appendChild(preview);
       }
-
       const label = formatLongDate(d);
       btn.setAttribute("aria-label", note ? `${label}, note: ${note}` : label);
-      btn.addEventListener("click", () => openSheet(key, btn));
+      btn.addEventListener("click", () => openNoteSheet(key, btn));
       grid.appendChild(btn);
     }
+    updateSpeakCaption();
+  }
+  function updateSpeakCaption() {
+    if (speaking) return;
+    speakCaption.innerHTML = "";
+    speakCaption.append("Say a date, or it goes to ");
+    const b = document.createElement("strong");
+    b.textContent = shortDate(chosenKey);
+    speakCaption.appendChild(b);
+  }
+  function goToToday() { const t = now(); viewYear = t.getFullYear(); viewMonth = t.getMonth(); render(); }
+  function showMonthOf(key) {
+    const d = fromKey(key);
+    if (d.getFullYear() !== viewYear || d.getMonth() !== viewMonth) { viewYear = d.getFullYear(); viewMonth = d.getMonth(); }
   }
 
-  function showOverlay() {
+  /* ---------- toast ---------- */
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toast.hidden = true;
+    toast.classList.remove("error");
+    undoAction = null;
+  }
+  function showToast(msg, opts = {}) {
+    clearTimeout(toastTimer);
+    toast.classList.toggle("error", !!opts.error);
+    toastMsg.textContent = msg;
+    undoAction = opts.undo || null;
+    toastUndo.hidden = !undoAction;
+    toast.hidden = false;
+    toastTimer = setTimeout(hideToast, opts.ms || TOAST_MS);
+  }
+  toastUndo.addEventListener("click", () => {
+    const fn = undoAction;
+    hideToast();
+    if (fn) fn();
+  });
+
+  /* ---------- speech ---------- */
+  const SPEECH_ERRORS = {
+    "not-allowed": "Allow the microphone for this site in Settings, then try again.",
+    "service-not-allowed": "Speech isn't available here right now. Check Siri & Dictation are on in Settings. The microphone key on your keyboard still works.",
+    "network": "Couldn't reach the speech service. Check your internet and try again.",
+    "no-speech": "I didn't hear anything. Tap the mic and try again.",
+    "audio-capture": "I can't find a microphone. The microphone key on your keyboard may still work.",
+    "language-not-supported": "This device can't do Australian English speech. The microphone key on your keyboard still works.",
+    "default": "Speech didn't work this time. You can still type, or use the microphone key on your keyboard."
+  };
+  const UNSUPPORTED = "Voice isn't available in this browser. The microphone key on your keyboard still works.";
+  const speechCtor = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+  const speechSupported = () => !!speechCtor();
+  const speechMessage = (code) => SPEECH_ERRORS[code] || SPEECH_ERRORS.default;
+
+  // Starts recognition. MUST be called straight from a tap (iOS needs a user gesture).
+  function listen(h) {
+    const Ctor = speechCtor();
+    let rec, latest = "", errored = false, ended = false;
+    const finish = () => { if (ended) return; ended = true; h.onEnd({ text: latest, errored }); };
+    try {
+      rec = new Ctor();
+      rec.lang = "en-AU";
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (e) => {
+        let t = "";
+        for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+        latest = t.replace(/\s+/g, " ").trim();
+        h.onText(latest);
+      };
+      rec.onerror = (e) => { errored = true; if (!e || e.error !== "aborted") h.onError((e && e.error) || "unknown"); };
+      rec.onend = finish;
+      rec.start();
+    } catch (err) {
+      errored = true;
+      h.onError("service-not-allowed");
+      finish();
+      return { stop() {}, abort() {} };
+    }
+    return {
+      stop() { try { rec.stop(); } catch { /* ignore */ } },
+      abort() { ended = true; try { rec.abort(); } catch { /* ignore */ } }
+    };
+  }
+
+  /* --- mic in the note sheet --- */
+  let micCtl = null;
+  function setMicUi(listening) {
+    micBtn.classList.toggle("listening", listening);
+    micBtn.setAttribute("aria-pressed", String(listening));
+    micLabel.textContent = listening ? "Listening… tap to stop" : "Tap to speak";
+  }
+  function setMicStatus(msg) { micStatus.hidden = !msg; micStatus.textContent = msg || ""; }
+  function stopMic(abort) {
+    if (micCtl) { if (abort) micCtl.abort(); else micCtl.stop(); }
+    if (abort) { micCtl = null; setMicUi(false); }
+  }
+  micBtn.addEventListener("click", () => {
+    if (micCtl) { stopMic(false); return; }
+    if (!speechSupported()) { setMicStatus(UNSUPPORTED); return; }
+    setMicStatus("");
+    const base = noteInput.value;
+    const sep = base && !/\s$/.test(base) ? " " : "";
+    setMicUi(true);
+    micCtl = listen({
+      onText: (text) => { noteInput.value = base + sep + text; },
+      onError: (code) => setMicStatus(speechMessage(code)),
+      onEnd: ({ text, errored }) => {
+        micCtl = null;
+        setMicUi(false);
+        if (!text && !errored) setMicStatus(speechMessage("no-speech"));
+        noteInput.focus({ preventScroll: true });
+      }
+    });
+  });
+
+  /* --- one-tap "Speak a note" --- */
+  let speaking = false, speakCtl = null;
+  function setSpeakUi(on, heard) {
+    speaking = on;
+    speakBtn.classList.toggle("listening", on);
+    speakLabel.textContent = on ? "Listening… tap to stop" : "Speak a note";
+    if (on) speakCaption.textContent = heard ? `“${heard}”` : "Say something like “Friday, dentist at ten”";
+    else updateSpeakCaption();
+  }
+  const ucFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+  const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
+
+  function addSpokenNote(text) {
+    const today = dateKey(now());
+    const parsed = L.parseDatePhrase(text, today);
+    const key = parsed.date || chosenKey;
+    const note = ucFirst(parsed.note);
+    if (!note) {
+      showToast(parsed.date ? `I caught the date (${shortDate(key)}) but no note. Try “Friday, dentist at ten”.` : SPEECH_ERRORS["no-speech"], { error: true, ms: 7000 });
+      return;
+    }
+    const model = loadModel();
+    const prev = model[key] && !model[key].deleted ? model[key].text : "";
+    setNoteText(model, key, prev ? `${prev}\n${note}` : note);
+    saveModelFromEdit(model);
+    showMonthOf(key);
+    render();
+    showToast(`Added to ${shortDate(key)}: ${truncate(note, 60)}`, {
+      undo: () => {
+        const m = loadModel();
+        setNoteText(m, key, prev);
+        saveModelFromEdit(m);
+        render();
+      }
+    });
+  }
+
+  speakBtn.addEventListener("click", () => {
+    if (speakCtl) { speakCtl.stop(); return; }
+    if (!speechSupported()) { showToast(UNSUPPORTED + " Tap a day to type a note.", { error: true, ms: 7000 }); return; }
+    hideToast();
+    setSpeakUi(true, "");
+    speakCtl = listen({
+      onText: (text) => setSpeakUi(true, text),
+      onError: (code) => showToast(speechMessage(code), { error: true, ms: 7000 }),
+      onEnd: ({ text, errored }) => {
+        speakCtl = null;
+        setSpeakUi(false);
+        if (errored) return;
+        if (!text) { showToast(SPEECH_ERRORS["no-speech"], { error: true }); return; }
+        addSpokenNote(text);
+      }
+    });
+  });
+
+  /* ---------- sheets ---------- */
+  const sheets = { note: sheet, backup: backupSheet, sync: syncSheet };
+  function showSheet(name) {
+    activeSheet = name;
+    Object.entries(sheets).forEach(([k, el]) => { el.hidden = k !== name; });
     overlay.hidden = false;
     document.body.classList.add("sheet-open");
   }
-
-  function openSheet(key, fromBtn) {
-    selectedKey = key;
-    sheetMode = "note";
-    lastFocus = fromBtn || document.querySelector(`.day[data-date="${key}"]`);
+  function closeOverlay() {
+    stopMic(true);
+    overlay.hidden = true;
+    document.body.classList.remove("sheet-open");
     document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
+    Object.values(sheets).forEach((el) => { el.hidden = el !== sheet; });
+    resetBackupPanel();
+    syncToken.value = "";
+    const focusEl = lastFocus;
+    selectedKey = null; activeSheet = null; lastFocus = null;
+    if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
+  }
+
+  function openNoteSheet(key, fromBtn) {
+    selectedKey = key;
+    chosenKey = key;
+    lastFocus = fromBtn || document.querySelector(`.day[data-date="${key}"]`);
+    document.querySelectorAll(".day").forEach((el) => { el.classList.remove("selected"); el.classList.toggle("chosen", el.dataset.date === key); });
     if (lastFocus) lastFocus.classList.add("selected");
-    const d = fromKey(key);
-    const notes = loadNotes();
-    sheetTitle.textContent = formatLongDate(d);
-    noteInput.value = notes[key] || "";
-    sheet.hidden = false;
-    backupSheet.hidden = true;
-    showOverlay();
+    sheetTitle.textContent = formatLongDate(fromKey(key));
+    noteInput.value = loadNotes()[key] || "";
+    setMicUi(false);
+    if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
+    else { micBtn.hidden = true; setMicStatus(UNSUPPORTED); }
+    updateSpeakCaption();
+    showSheet("note");
     noteInput.focus();
     noteInput.setSelectionRange(noteInput.value.length, noteInput.value.length);
   }
+  function saveSelected() {
+    if (!selectedKey) return;
+    const model = loadModel();
+    setNoteText(model, selectedKey, noteInput.value);
+    saveModelFromEdit(model);
+    const key = selectedKey;
+    closeOverlay(); render();
+    const again = document.querySelector(`.day[data-date="${key}"]`);
+    if (again) again.focus();
+  }
+  function clearSelected() {
+    if (!selectedKey) return;
+    const model = loadModel();
+    setNoteText(model, selectedKey, "");
+    saveModelFromEdit(model);
+    const key = selectedKey;
+    closeOverlay(); render();
+    const again = document.querySelector(`.day[data-date="${key}"]`);
+    if (again) again.focus();
+  }
 
+  /* ---------- backup ---------- */
   function resetBackupPanel() {
     pendingImport = null;
     backupLead.hidden = false;
     backupLead.textContent = "Save a copy of your notes, or restore a backup.";
-    backupStatus.hidden = true;
-    backupStatus.textContent = "";
-    backupStatus.classList.remove("error");
-    backupMainActions.hidden = false;
-    restoreChoices.hidden = true;
-    replaceConfirm.hidden = true;
+    backupStatus.hidden = true; backupStatus.textContent = ""; backupStatus.classList.remove("error");
+    backupMainActions.hidden = false; restoreChoices.hidden = true; replaceConfirm.hidden = true;
     importFile.value = "";
   }
-
   function openBackupSheet() {
-    sheetMode = "backup";
     lastFocus = backupBtn;
     document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
     resetBackupPanel();
-    sheet.hidden = true;
-    backupSheet.hidden = false;
-    showOverlay();
+    showSheet("backup");
     exportBtn.focus();
   }
-
-  function closeOverlay() {
-    overlay.hidden = true;
-    document.body.classList.remove("sheet-open");
-    document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
-    sheet.hidden = false;
-    backupSheet.hidden = true;
-    resetBackupPanel();
-    const focusEl = lastFocus;
-    selectedKey = null;
-    sheetMode = null;
-    lastFocus = null;
-    if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
-  }
-
-  function saveSelected() {
-    if (!selectedKey) return;
-    const notes = loadNotes();
-    const text = noteInput.value.replace(/\s+$/g, "").trim();
-    if (text) notes[selectedKey] = text;
-    else delete notes[selectedKey];
-    saveNotes(notes);
-    const key = selectedKey;
-    closeOverlay();
-    render();
-    const again = document.querySelector(`.day[data-date="${key}"]`);
-    if (again) again.focus();
-  }
-
-  function clearSelected() {
-    if (!selectedKey) return;
-    const notes = loadNotes();
-    delete notes[selectedKey];
-    saveNotes(notes);
-    const key = selectedKey;
-    closeOverlay();
-    render();
-    const again = document.querySelector(`.day[data-date="${key}"]`);
-    if (again) again.focus();
-  }
-
   function buildBackup() {
-    return {
-      app: "Leah's Calendar",
-      format: 1,
-      exported: dateKey(now()),
-      notes: loadNotes()
-    };
+    const model = loadModel(), notes = {};
+    Object.keys(L.liveNotes(model)).forEach((k) => { notes[k] = { text: model[k].text, updated: model[k].updated }; });
+    return { app: L.APP_NAME, format: 2, exported: dateKey(now()), updated: nowIso(), notes };
   }
-
-  function backupFilename() {
-    return `leahs-calendar-backup-${dateKey(now())}.json`;
-  }
-
+  const backupFilename = () => `leahs-calendar-backup-${dateKey(now())}.json`;
   function downloadBackupFile(file) {
     const url = URL.createObjectURL(file);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = file.name;
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    a.href = url; a.download = file.name; a.rel = "noopener";
+    document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
-
   async function saveBackup() {
-    const json = JSON.stringify(buildBackup(), null, 2);
-    const file = new File([json], backupFilename(), { type: "application/json" });
+    const file = new File([JSON.stringify(buildBackup(), null, 2)], backupFilename(), { type: "application/json" });
     const shareData = { files: [file], title: "Leah's Calendar backup" };
     if (navigator.canShare && navigator.canShare(shareData)) {
-      try {
-        await navigator.share(shareData);
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-      }
+      try { await navigator.share(shareData); return; }
+      catch (err) { if (err && err.name === "AbortError") return; }
     }
     downloadBackupFile(file);
   }
-
-  function parseBackup(text) {
+  function parseBackup(text) { // accepts new format 2 and old format 1 backups
     let data;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      return { error: BACKUP_ERROR };
-    }
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      return { error: BACKUP_ERROR };
-    }
-    if (!data.notes || typeof data.notes !== "object" || Array.isArray(data.notes)) {
-      return { error: BACKUP_ERROR };
-    }
+    try { data = JSON.parse(text); } catch { return { error: BACKUP_ERROR }; }
+    const parsed = L.parseDoc(data, nowIso());
+    if (parsed.error) return { error: BACKUP_ERROR };
     const notes = {};
-    for (const [key, value] of Object.entries(data.notes)) {
-      if (!DATE_KEY.test(key) || typeof value !== "string") {
-        return { error: BACKUP_ERROR };
-      }
-      const trimmed = value.trim();
-      if (trimmed) notes[key] = trimmed;
-    }
+    Object.keys(parsed.notes).forEach((k) => { if (!parsed.notes[k].deleted) notes[k] = parsed.notes[k].text.trim(); });
     return { notes };
   }
-
   function showBackupError(message) {
     pendingImport = null;
-    backupStatus.hidden = false;
-    backupStatus.classList.add("error");
-    backupStatus.textContent = message;
-    backupMainActions.hidden = false;
-    restoreChoices.hidden = true;
-    replaceConfirm.hidden = true;
+    backupStatus.hidden = false; backupStatus.classList.add("error"); backupStatus.textContent = message;
+    backupMainActions.hidden = false; restoreChoices.hidden = true; replaceConfirm.hidden = true;
   }
-
   function showRestoreChoices(notes) {
     pendingImport = notes;
     const n = Object.keys(notes).length;
-    backupStatus.hidden = false;
-    backupStatus.classList.remove("error");
+    backupStatus.hidden = false; backupStatus.classList.remove("error");
     backupStatus.textContent = n === 1 ? "This backup has 1 note." : `This backup has ${n} notes.`;
-    backupLead.hidden = true;
-    backupMainActions.hidden = true;
-    restoreChoices.hidden = false;
-    replaceConfirm.hidden = true;
+    backupLead.hidden = true; backupMainActions.hidden = true; restoreChoices.hidden = false; replaceConfirm.hidden = true;
     mergeBtn.focus();
   }
-
   function showReplaceConfirm() {
-    backupStatus.hidden = false;
-    backupStatus.classList.remove("error");
+    backupStatus.hidden = false; backupStatus.classList.remove("error");
     backupStatus.textContent = "Replace all current notes with this backup? This cannot be undone.";
-    backupMainActions.hidden = true;
-    restoreChoices.hidden = true;
-    replaceConfirm.hidden = false;
+    backupMainActions.hidden = true; restoreChoices.hidden = true; replaceConfirm.hidden = false;
     replaceNoBtn.focus();
   }
-
   function applyImport(mode) {
     if (!pendingImport) return;
+    const model = loadModel();
     if (mode === "replace") {
-      saveNotes(Object.assign({}, pendingImport));
-    } else {
-      saveNotes(Object.assign({}, loadNotes(), pendingImport));
+      Object.keys(model).forEach((k) => { if (!(k in pendingImport) && !model[k].deleted) setNoteText(model, k, ""); });
     }
+    Object.keys(pendingImport).forEach((k) => setNoteText(model, k, pendingImport[k]));
+    saveModelFromEdit(model);
     pendingImport = null;
-    closeOverlay();
-    render();
-    backupBtn.focus();
+    closeOverlay(); render(); backupBtn.focus();
   }
-
   async function onImportFile(e) {
     const file = e.target.files && e.target.files[0];
     importFile.value = "";
     if (!file) return;
     let text;
-    try {
-      text = await file.text();
-    } catch {
-      showBackupError(BACKUP_ERROR);
-      return;
-    }
+    try { text = await file.text(); } catch { showBackupError(BACKUP_ERROR); return; }
     const parsed = parseBackup(text);
-    if (parsed.error) {
-      showBackupError(parsed.error);
-      return;
-    }
+    if (parsed.error) { showBackupError(parsed.error); return; }
     showRestoreChoices(parsed.notes);
   }
 
-  function visibleFocusable() {
-    if (sheetMode === "backup") {
-      if (!replaceConfirm.hidden) return [replaceYesBtn, replaceNoBtn];
-      if (!restoreChoices.hidden) return [mergeBtn, replaceBtn, restoreCancelBtn];
-      return [exportBtn, importBtn, backupCloseBtn];
-    }
-    return [noteInput, cancelBtn, clearBtn, saveBtn];
+  /* ---------- sync ---------- */
+  const getCfg = () => readJson(CFG_KEY);
+  const getSyncState = () => readJson(STATE_KEY) || {};
+  function setSyncState(patch) {
+    localStorage.setItem(STATE_KEY, JSON.stringify(Object.assign(getSyncState(), patch)));
+    refreshSyncUi();
+  }
+  const syncOn = () => { if (!SYNC_ENABLED) return false; const c = getCfg(); return !!(c && c.enabled && c.token); };
+  const client = L.createSyncClient({
+    fetch: (...a) => window.fetch(...a),
+    getConfig: getCfg,
+    getModel: loadModel,
+    setModel: (m) => { writeModel(m); render(); },
+    getState: getSyncState,
+    setState: setSyncState,
+    nowIso,
+    isOnline: () => navigator.onLine !== false
+  });
+
+  function formatWhen(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    const h = d.getHours(), m = String(d.getMinutes()).padStart(2, "0");
+    return `${WD_SHORT[(d.getDay() + 6) % 7]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}, ${((h + 11) % 12) + 1}:${m} ${h < 12 ? "am" : "pm"}`;
+  }
+  function refreshSyncUi() {
+    const on = syncOn(), st = getSyncState();
+    syncBtn.classList.toggle("on", on);
+    if (!on) { syncStatus.textContent = "Sync is off. Your notes stay on this phone."; syncStatus.className = "sync-status"; syncLast.hidden = true; return; }
+    let msg = st.message || "Sync is on.";
+    if (st.status === "ok" && st.dirty) msg = "Waiting to sync…";
+    syncStatus.textContent = msg;
+    syncStatus.className = "sync-status" + (st.status === "error" ? " error" : "");
+    syncLast.hidden = !st.lastSynced;
+    syncLast.textContent = st.lastSynced ? `Last synced: ${formatWhen(st.lastSynced)}` : "";
+  }
+  const runSync = () => (syncOn() ? client.sync() : Promise.resolve());
+  let pushTimer = null;
+  function queueSync() {
+    if (!syncOn()) return;
+    setSyncState({ dirty: true });
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(runSync, window.__TEST_SYNC_DEBOUNCE_MS != null ? window.__TEST_SYNC_DEBOUNCE_MS : 1500);
+  }
+  let pollTimer = null;
+  function startPolling() { stopPolling(); if (syncOn()) pollTimer = setInterval(runSync, window.__TEST_SYNC_POLL_MS || SYNC_POLL_MS); }
+  function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
+  if (SYNC_ENABLED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") { runSync(); startPolling(); } else stopPolling();
+    });
+    window.addEventListener("online", runSync);
   }
 
-  prevBtn.addEventListener("click", () => {
-    viewMonth -= 1;
-    if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
-    render();
+  function openSyncSheet() {
+    lastFocus = syncBtn;
+    document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
+    const c = getCfg() || {};
+    syncRepo.value = c.repo || DEFAULT_REPO;
+    syncPath.value = c.path || DEFAULT_PATH;
+    syncToken.value = "";
+    syncToken.placeholder = c.token ? "Key saved on this phone (paste to replace)" : "Paste key once";
+    refreshSyncUi();
+    showSheet("sync");
+    (c.token ? syncSaveBtn : syncToken).focus();
+  }
+  function formConfig(forTest) {
+    const stored = getCfg() || {};
+    const token = (syncToken.value || "").replace(/\s+/g, "") || stored.token || "";
+    const repo = (syncRepo.value || "").trim(), path = (syncPath.value || "").trim();
+    if (!token) return { error: "Paste your key first." };
+    if (!L.validRepo(repo)) return { error: "The repo should look like owner/name, e.g. Biddibox1966/leah-calendar-notes." };
+    if (!L.validPath(path)) return { error: "The file path should look like notes.json (no leading slash)." };
+    return { cfg: { enabled: forTest ? !!stored.enabled : true, token, repo, path } };
+  }
+  function syncMessage(msg, isError) { syncStatus.textContent = msg; syncStatus.className = "sync-status" + (isError ? " error" : ""); }
+
+  syncSaveBtn.addEventListener("click", async () => {
+    const r = formConfig(false);
+    if (r.error) { syncMessage(r.error, true); return; }
+    const prev = getCfg() || {};
+    if (prev.repo !== r.cfg.repo || prev.path !== r.cfg.path) setSyncState({ sha: null });
+    localStorage.setItem(CFG_KEY, JSON.stringify(r.cfg));
+    syncToken.value = "";
+    syncToken.placeholder = "Key saved on this phone (paste to replace)";
+    syncMessage("Syncing…");
+    startPolling();
+    await client.sync();
+  });
+  syncTestBtn.addEventListener("click", async () => {
+    const r = formConfig(true);
+    if (r.error) { syncMessage(r.error, true); return; }
+    syncMessage("Testing…");
+    try {
+      const res = await client.test(r.cfg);
+      syncMessage(res.exists
+        ? `Connected. Found ${res.count} ${res.count === 1 ? "note" : "notes"} online.`
+        : `Connected. ${r.cfg.path} doesn't exist yet; it will be created on the first sync.`);
+    } catch (e) {
+      syncMessage(L.friendlyError(e), true);
+    }
+  });
+  syncOffBtn.addEventListener("click", () => {
+    stopPolling();
+    clearTimeout(pushTimer);
+    localStorage.removeItem(CFG_KEY);
+    localStorage.removeItem(STATE_KEY);
+    syncToken.value = "";
+    syncToken.placeholder = "Paste key once";
+    refreshSyncUi();
   });
 
-  nextBtn.addEventListener("click", () => {
-    viewMonth += 1;
-    if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
-    render();
-  });
-
+  /* ---------- wiring ---------- */
+  prevBtn.addEventListener("click", () => { viewMonth -= 1; if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; } render(); });
+  nextBtn.addEventListener("click", () => { viewMonth += 1; if (viewMonth > 11) { viewMonth = 0; viewYear += 1; } render(); });
   todayBtn.addEventListener("click", goToToday);
   backupBtn.addEventListener("click", openBackupSheet);
+  syncBtn.hidden = !SYNC_ENABLED;
+  if (SYNC_ENABLED) syncBtn.addEventListener("click", openSyncSheet);
   cancelBtn.addEventListener("click", closeOverlay);
   saveBtn.addEventListener("click", saveSelected);
   clearBtn.addEventListener("click", clearSelected);
   backupCloseBtn.addEventListener("click", closeOverlay);
+  syncCloseBtn.addEventListener("click", closeOverlay);
   exportBtn.addEventListener("click", () => { saveBackup().catch(() => {}); });
   importBtn.addEventListener("click", () => importFile.click());
   importFile.addEventListener("change", onImportFile);
@@ -399,39 +577,26 @@
   replaceBtn.addEventListener("click", showReplaceConfirm);
   restoreCancelBtn.addEventListener("click", resetBackupPanel);
   replaceYesBtn.addEventListener("click", () => applyImport("replace"));
-  replaceNoBtn.addEventListener("click", () => {
-    if (pendingImport) showRestoreChoices(pendingImport);
-    else resetBackupPanel();
-  });
-
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) closeOverlay();
-  });
-
+  replaceNoBtn.addEventListener("click", () => { if (pendingImport) showRestoreChoices(pendingImport); else resetBackupPanel(); });
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) closeOverlay(); });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !overlay.hidden) {
-      e.preventDefault();
-      closeOverlay();
-    }
+    if (e.key === "Escape" && !overlay.hidden) { e.preventDefault(); closeOverlay(); }
   });
-
   overlay.addEventListener("keydown", (e) => {
-    if (e.key !== "Tab" || overlay.hidden) return;
-    const focusable = visibleFocusable();
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
+    if (e.key !== "Tab" || overlay.hidden || !activeSheet) return;
+    const focusable = [...sheets[activeSheet].querySelectorAll("button, input, textarea")]
+      .filter((el) => !el.hidden && el.tabIndex !== -1 && el.offsetParent !== null && el.type !== "file");
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   });
 
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
-  }
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 
+  chosenKey = dateKey(now());
+  loadModel(); // runs the one-time v1 -> v2 migration before the first render
   goToToday();
+  refreshSyncUi();
+  if (syncOn()) { runSync(); startPolling(); }
 })();

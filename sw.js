@@ -1,8 +1,9 @@
-const CACHE = 'leah-calendar-v2';
+const CACHE = 'leah-calendar-v3';
 const SHELL = [
   './',
   'index.html',
   'app.js',
+  'lib.js',
   'style.css',
   'manifest.webmanifest',
   'icons/icon-192.png',
@@ -24,7 +25,10 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
+  // Only ever handle same-origin GETs. Anything else (notably api.github.com sync calls) goes
+  // straight to the network and is never read from or written to the cache.
   if (e.request.method !== 'GET') return;
+  if (new URL(e.request.url).origin !== self.location.origin) return;
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then((cached) => {
       if (cached) return cached;

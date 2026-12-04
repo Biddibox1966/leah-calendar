@@ -40,7 +40,14 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 L16 12 L9 19" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
-      <button type="button" id="todayBtn" class="today-btn">Today</button>
+      <div class="cta-row">
+        <button type="button" id="todayBtn" class="today-btn">Today</button>
+        <button type="button" id="speakBtn" class="speak-btn" aria-describedby="speakCaption">
+          <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span id="speakLabel">Speak a note</span>
+        </button>
+      </div>
+      <p id="speakCaption" class="speak-caption" aria-live="polite"></p>
     </header>
     <main>
       <div class="cal-card">
@@ -51,7 +58,10 @@
       </div>
       <div class="hint-row">
         <p class="hint">Tap a day to add a note</p>
-        <button type="button" id="backupBtn" class="backup-btn">Backup</button>
+        <div class="pill-row">
+          <button type="button" id="backupBtn" class="backup-btn">Backup</button>
+          <button type="button" id="syncBtn" class="backup-btn sync-pill" hidden>Sync</button>
+        </div>
       </div>
     </main>
   </div>
@@ -62,6 +72,11 @@
       <h2 id="sheetTitle">Date</h2>
       <label for="noteInput" class="sr-only">Note for this date</label>
       <textarea id="noteInput" maxlength="280" rows="5" placeholder="Add a short note…"></textarea>
+      <button type="button" id="micBtn" class="mic-btn" aria-pressed="false">
+        <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span id="micLabel">Tap to speak</span>
+      </button>
+      <p id="micStatus" class="mic-status" aria-live="polite" hidden></p>
       <div class="actions">
         <button type="button" id="cancelBtn" class="btn ghost">Cancel</button>
         <button type="button" id="clearBtn" class="btn danger">Clear</button>
@@ -90,7 +105,38 @@
       </div>
       <input id="importFile" type="file" accept="application/json,.json" class="sr-only" tabindex="-1">
     </div>
+
+    <div id="syncSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="syncTitle" hidden>
+      <div class="handle" aria-hidden="true"></div>
+      <h2 id="syncTitle">Sync</h2>
+      <p class="backup-lead">Keep your notes in a private online file so they match on every device. Off by default. The key stays on this phone only.</p>
+      <label class="field"><span>Key (GitHub fine-grained token)</span>
+        <input id="syncToken" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste key once">
+      </label>
+      <label class="field"><span>Repo</span>
+        <input id="syncRepo" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="Biddibox1966/leah-calendar-notes">
+      </label>
+      <label class="field"><span>File path</span>
+        <input id="syncPath" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="notes.json">
+      </label>
+      <p id="syncStatus" class="sync-status" aria-live="polite">Sync is off.</p>
+      <p id="syncLast" class="sync-last" hidden></p>
+      <div class="backup-actions">
+        <button type="button" id="syncSaveBtn" class="btn primary">Save and turn on</button>
+        <div class="two-up">
+          <button type="button" id="syncTestBtn" class="btn ghost">Test connection</button>
+          <button type="button" id="syncCloseBtn" class="btn ghost">Close</button>
+        </div>
+        <button type="button" id="syncOffBtn" class="btn danger">Turn off sync (forget key)</button>
+      </div>
+    </div>
   </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toastMsg"></span>
+    <button type="button" id="toastUndo" class="toast-undo" hidden>Undo</button>
+  </div>
+  <script src="lib.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
