@@ -53,11 +53,57 @@
 
   /* Parse an optional LEADING date phrase from spoken/typed text.
      today = 'YYYY-MM-DD'. Returns { date: 'YYYY-MM-DD' | null, note: string, matched: string }. */
+  var ORD_ONES = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9 };
+  var ORD_ALL = {
+    first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
+    eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16, seventeenth: 17,
+    eighteenth: 18, nineteenth: 19, twentieth: 20, thirtieth: 30
+  };
+  var ORD_RE = '(?:(?:twenty|thirty)[ -](?:' + Object.keys(ORD_ONES).join('|') + ')|' + Object.keys(ORD_ALL).sort(function (a, b) { return b.length - a.length; }).join('|') + ')';
+  function ordinalValue(word) {
+    var w = word.toLowerCase().replace('-', ' ');
+    var p = w.split(' ');
+    if (p.length === 2) return (p[0] === 'twenty' ? 20 : 30) + ORD_ONES[p[1]];
+    return ORD_ALL[w];
+  }
+  function ordSuffix(n) { var t = n % 100; if (t >= 11 && t <= 13) return 'th'; return ({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] || 'th'; }
+  // "December tenth" / "tenth of December" -> "December 10th" / "10th of December" (only next to a month name, so "first aid" is safe)
+  function digitiseOrdinals(s) {
+    var m;
+    if ((m = new RegExp('^((?:the\\s+)?)(' + ORD_RE + ')(\\s+(?:of\\s+)?(?:' + MO_RE + ')\\b)', 'i').exec(s))) {
+      var n1 = ordinalValue(m[2]); if (n1) return m[1] + n1 + ordSuffix(n1) + m[3] + s.slice(m[0].length);
+    }
+    if ((m = new RegExp('^((?:' + MO_RE + ')\\s+(?:the\\s+)?)(' + ORD_RE + ')\\b', 'i').exec(s))) {
+      var n2 = ordinalValue(m[2]); if (n2) return m[1] + n2 + ordSuffix(n2) + s.slice(m[0].length);
+    }
+    return s;
+  }
+
+  // "add a note to ...", "make a note for ...", "new note: ...", "remind me on ... to ..." -> strip the command, keep the rest.
+  var CMD_RE = new RegExp(
+    '^(?:(?:hey|ok|okay|please|can you|could you|would you|will you)[ ,]+)*' +
+    '(?:' +
+      '(?:add|make|create|put|write|save|take|start|record|enter|log|set)(?: me| us)?(?: (?:a|an|the|another))?(?: (?:new|quick))?[ ]+(?:note|reminder|entry|event|appointment|calendar note)' +
+        '(?:[ ]+(?:in|on|to|into)[ ]+(?:my|the)[ ]+(?:calendar|diary))?' +
+      '|(?:new|quick) (?:note|reminder|entry)' +
+      '|(?:note|reminder)(?=[ ]*:)' +
+      '|(?:add|put)[ ]+(?:this |it |that )?(?:in|to|into|on)[ ]+(?:my|the)[ ]+(?:calendar|diary)' +
+      '|remind me' +
+    ')' +
+    '(?:[ ]*[:,\\-]|[ ]+(?:for|on|to|that|about|saying|says|at)(?=[ ])|[ ]+(?:for|on|to|that|about|saying|says|at)$)?[ ]*', 'i');
+  var AFTER_CMD_RE = /^(?:that|to|about|saying|says)\s+/i;
+
   function parseDatePhrase(input, today) {
     var original = String(input == null ? '' : input).replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim();
     var none = { date: null, note: original, matched: '' };
     if (!original) return none;
-    var s = original.replace(/^on\s+/i, '');
+    var cmd = CMD_RE.exec(original), hadCmd = false;
+    var s = original;
+    if (cmd && cmd[0].length) { hadCmd = true; s = original.slice(cmd[0].length); }
+    s = s.replace(/^on\s+/i, '');
+    s = digitiseOrdinals(s);
+    none = { date: null, note: hadCmd ? s.replace(AFTER_CMD_RE, '') : original, matched: '' };
+    if (!s) return { date: null, note: '', matched: '' };
     var m, date = null, len = 0, yearGiven;
     var T = parseKey(today);
 
@@ -110,6 +156,7 @@
 
     if (!date || !len) return none;
     var note = s.slice(len).replace(/^[\s,.:;\u2013\u2014-]+/, '').trim();
+    if (hadCmd) note = note.replace(AFTER_CMD_RE, '');
     return { date: date, note: note, matched: s.slice(0, len) };
   }
 

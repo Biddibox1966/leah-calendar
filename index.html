@@ -48,6 +48,7 @@
         </button>
       </div>
       <p id="speakCaption" class="speak-caption" aria-live="polite"></p>
+      <button type="button" id="typeBtn" class="type-btn">Type or dictate with keyboard</button>
     </header>
     <main>
       <div class="cal-card">
@@ -81,6 +82,20 @@
         <button type="button" id="cancelBtn" class="btn ghost">Cancel</button>
         <button type="button" id="clearBtn" class="btn danger">Clear</button>
         <button type="button" id="saveBtn" class="btn primary">Save</button>
+      </div>
+    </div>
+
+    <div id="quickSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="quickTitle" hidden>
+      <div class="handle" aria-hidden="true"></div>
+      <h2 id="quickTitle">Add a note</h2>
+      <p id="quickMsg" class="mic-status quick-msg" aria-live="polite" hidden></p>
+      <label for="quickInput" class="sr-only">Your note, with an optional date at the start</label>
+      <textarea id="quickInput" class="quick-input" maxlength="280" rows="4" placeholder="e.g. Friday, dentist at ten"></textarea>
+      <p class="quick-tip">Tip: tap the microphone key on your keyboard to talk. Start with a date, like “December 10th”, to choose the day.</p>
+      <p id="quickTarget" class="quick-target" aria-live="polite"></p>
+      <div class="actions">
+        <button type="button" id="quickCancelBtn" class="btn ghost">Cancel</button>
+        <button type="button" id="quickAddBtn" class="btn primary">Add note</button>
       </div>
     </div>
 

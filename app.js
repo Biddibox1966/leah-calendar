@@ -22,6 +22,7 @@
   const backupBtn = $("backupBtn"), syncBtn = $("syncBtn");
   const overlay = $("overlay"), sheet = $("sheet"), sheetTitle = $("sheetTitle"), noteInput = $("noteInput");
   const cancelBtn = $("cancelBtn"), clearBtn = $("clearBtn"), saveBtn = $("saveBtn");
+  const typeBtn = $("typeBtn"), quickSheet = $("quickSheet"), quickInput = $("quickInput"), quickTarget = $("quickTarget"), quickMsg = $("quickMsg"), quickAddBtn = $("quickAddBtn"), quickCancelBtn = $("quickCancelBtn");
   const micBtn = $("micBtn"), micLabel = $("micLabel"), micStatus = $("micStatus");
   const backupSheet = $("backupSheet"), backupLead = $("backupLead"), backupStatus = $("backupStatus");
   const backupMainActions = $("backupMainActions"), restoreChoices = $("restoreChoices"), replaceConfirm = $("replaceConfirm");
@@ -168,58 +169,100 @@
   });
 
   /* ---------- speech ---------- */
+  const standalone = () => { try { return navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches); } catch { return false; } };
+  const TIPS = "Try opening Leah's Calendar in Safari, check Siri & Dictation are on in Settings, or tap the microphone key on your keyboard.";
   const SPEECH_ERRORS = {
-    "not-allowed": "Allow the microphone for this site in Settings, then try again.",
-    "service-not-allowed": "Speech isn't available here right now. Check Siri & Dictation are on in Settings. The microphone key on your keyboard still works.",
-    "network": "Couldn't reach the speech service. Check your internet and try again.",
+    "not-allowed": "The microphone is blocked. Allow the microphone for this site in Settings, or use the microphone key on your keyboard.",
+    "service-not-allowed": "Voice isn't available here. " + TIPS,
+    "no-start": "Voice didn't start. If your iPhone asked to use the microphone, tap Allow and try again. " + TIPS,
+    "start-failed": "Voice couldn't start. " + TIPS,
+    "network": "Couldn't reach the speech service. Check your internet, or use the microphone key on your keyboard.",
     "no-speech": "I didn't hear anything. Tap the mic and try again.",
     "audio-capture": "I can't find a microphone. The microphone key on your keyboard may still work.",
     "language-not-supported": "This device can't do Australian English speech. The microphone key on your keyboard still works.",
     "default": "Speech didn't work this time. You can still type, or use the microphone key on your keyboard."
   };
   const UNSUPPORTED = "Voice isn't available in this browser. The microphone key on your keyboard still works.";
+  // These mean "voice can't work right now": open the type-or-dictate box instead of just showing a message.
+  const FALLBACK_CODES = ["no-start", "start-failed", "service-not-allowed", "not-allowed", "audio-capture", "language-not-supported", "network", "unsupported"];
+  const START_WATCHDOG_MS = 3500;   // no sign the recogniser started -> give up and say so
+  const SILENCE_MS = 15000;         // started but nothing heard for this long -> stop
+  const STOP_GRACE_MS = 2500;       // asked to stop but no end event -> force the UI back to normal
   const speechCtor = () => window.SpeechRecognition || window.webkitSpeechRecognition;
   const speechSupported = () => !!speechCtor();
-  const speechMessage = (code) => SPEECH_ERRORS[code] || SPEECH_ERRORS.default;
+  const speechMessage = (code) => (SPEECH_ERRORS[code] || SPEECH_ERRORS.default) + (code && code !== "no-speech" && code !== "default" ? ` [${code}]` : "");
+  const speechLog = (window.__speechLog = []);
+  const logSpeech = (ev) => { speechLog.push(ev); if (speechLog.length > 40) speechLog.shift(); };
 
-  // Starts recognition. MUST be called straight from a tap (iOS needs a user gesture).
+  // Starts recognition. MUST be called straight from a tap (iOS needs a user gesture): nothing is awaited before start().
+  // h: onStart(), onText(text), onEnd({ text, errored, code })  (onEnd always fires exactly once, whatever the browser does)
   function listen(h) {
     const Ctor = speechCtor();
-    let rec, latest = "", errored = false, ended = false;
-    const finish = () => { if (ended) return; ended = true; h.onEnd({ text: latest, errored }); };
+    let rec = null, latest = "", code = "", ended = false, started = false, userStopped = false;
+    let startTimer = null, silenceTimer = null, graceTimer = null;
+    const clearTimers = () => { clearTimeout(startTimer); clearTimeout(silenceTimer); clearTimeout(graceTimer); };
+    const finish = () => {
+      if (ended) return;
+      ended = true; clearTimers();
+      if (!started && !code && !userStopped) code = "no-start";   // ended without ever starting: treat as failure, not "no speech"
+      logSpeech("end:" + (code || "ok"));
+      h.onEnd({ text: latest, errored: !!code, code, quiet: userStopped && !started });
+    };
+    const markStarted = (why) => {
+      logSpeech(why);
+      if (ended) return;
+      if (!started) { started = true; clearTimeout(startTimer); h.onStart(); }
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } armGrace(); }, SILENCE_MS);
+    };
+    const armGrace = () => { clearTimeout(graceTimer); graceTimer = setTimeout(() => { try { rec.abort(); } catch { /* ignore */ } finish(); }, STOP_GRACE_MS); };
     try {
       rec = new Ctor();
       rec.lang = "en-AU";
       rec.interimResults = true;
       rec.continuous = false;
       rec.maxAlternatives = 1;
+      rec.onstart = () => markStarted("start");
+      rec.onaudiostart = () => markStarted("audiostart");
+      rec.onsoundstart = () => markStarted("soundstart");
+      rec.onspeechstart = () => markStarted("speechstart");
       rec.onresult = (e) => {
+        if (ended) return;
         let t = "";
         for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
         latest = t.replace(/\s+/g, " ").trim();
+        markStarted("result");
         h.onText(latest);
       };
-      rec.onerror = (e) => { errored = true; if (!e || e.error !== "aborted") h.onError((e && e.error) || "unknown"); };
+      rec.onerror = (e) => { const c = (e && e.error) || "unknown"; logSpeech("error:" + c); if (c !== "aborted" && c !== "no-speech") code = code || c; else if (c === "no-speech") code = code || ""; };
       rec.onend = finish;
-      rec.start();
+      logSpeech("start()");
+      rec.start();                                   // synchronous with the tap
+      startTimer = setTimeout(() => {                // watchdog: never leave the button looking dead
+        if (started || ended) return;
+        logSpeech("watchdog");
+        code = code || "no-start";
+        try { rec.abort(); } catch { /* ignore */ }
+        finish();
+      }, START_WATCHDOG_MS);
     } catch (err) {
-      errored = true;
-      h.onError("service-not-allowed");
+      logSpeech("throw:" + (err && err.name));
+      code = "start-failed";
       finish();
       return { stop() {}, abort() {} };
     }
     return {
-      stop() { try { rec.stop(); } catch { /* ignore */ } },
-      abort() { ended = true; try { rec.abort(); } catch { /* ignore */ } }
+      stop() { userStopped = true; try { rec.stop(); } catch { /* ignore */ } armGrace(); },
+      abort() { userStopped = true; ended = true; clearTimers(); try { rec.abort(); } catch { /* ignore */ } }
     };
   }
 
   /* --- mic in the note sheet --- */
   let micCtl = null;
-  function setMicUi(listening) {
-    micBtn.classList.toggle("listening", listening);
-    micBtn.setAttribute("aria-pressed", String(listening));
-    micLabel.textContent = listening ? "Listening… tap to stop" : "Tap to speak";
+  function setMicUi(state) { // false | "starting" | "listening"
+    micBtn.classList.toggle("listening", !!state);
+    micBtn.setAttribute("aria-pressed", String(!!state));
+    micLabel.textContent = state === "starting" ? "Starting… tap to cancel" : state ? "Listening… tap to stop" : "Tap to speak";
   }
   function setMicStatus(msg) { micStatus.hidden = !msg; micStatus.textContent = msg || ""; }
   function stopMic(abort) {
@@ -228,18 +271,19 @@
   }
   micBtn.addEventListener("click", () => {
     if (micCtl) { stopMic(false); return; }
-    if (!speechSupported()) { setMicStatus(UNSUPPORTED); return; }
+    if (!speechSupported()) { setMicStatus(UNSUPPORTED); noteInput.focus(); return; }
     setMicStatus("");
     const base = noteInput.value;
     const sep = base && !/\s$/.test(base) ? " " : "";
-    setMicUi(true);
+    setMicUi("starting");
     micCtl = listen({
+      onStart: () => setMicUi("listening"),
       onText: (text) => { noteInput.value = base + sep + text; },
-      onError: (code) => setMicStatus(speechMessage(code)),
-      onEnd: ({ text, errored }) => {
+      onEnd: ({ text, errored, code, quiet }) => {
         micCtl = null;
         setMicUi(false);
-        if (!text && !errored) setMicStatus(speechMessage("no-speech"));
+        if (errored) setMicStatus(speechMessage(code) + " You can also just type your note here.");
+        else if (!text && !quiet) setMicStatus(speechMessage("no-speech"));
         noteInput.focus({ preventScroll: true });
       }
     });
@@ -247,24 +291,25 @@
 
   /* --- one-tap "Speak a note" --- */
   let speaking = false, speakCtl = null;
-  function setSpeakUi(on, heard) {
-    speaking = on;
-    speakBtn.classList.toggle("listening", on);
-    speakLabel.textContent = on ? "Listening… tap to stop" : "Speak a note";
-    if (on) speakCaption.textContent = heard ? `“${heard}”` : "Say something like “Friday, dentist at ten”";
+  function setSpeakUi(state, heard) { // false | "starting" | "listening"
+    speaking = !!state;
+    speakBtn.classList.toggle("listening", !!state);
+    speakLabel.textContent = state === "starting" ? "Starting…" : state ? "Listening… tap to stop" : "Speak a note";
+    if (state === "starting") speakCaption.textContent = "Starting the microphone…";
+    else if (state) speakCaption.textContent = heard ? `“${heard}”` : "Say something like “Friday, dentist at ten”";
     else updateSpeakCaption();
   }
   const ucFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
 
+  // Parses "[add a note to] [date] note text", saves it, shows the toast. Returns { ok, error }.
   function addSpokenNote(text) {
     const today = dateKey(now());
     const parsed = L.parseDatePhrase(text, today);
     const key = parsed.date || chosenKey;
     const note = ucFirst(parsed.note);
     if (!note) {
-      showToast(parsed.date ? `I caught the date (${shortDate(key)}) but no note. Try “Friday, dentist at ten”.` : SPEECH_ERRORS["no-speech"], { error: true, ms: 7000 });
-      return;
+      return { ok: false, error: parsed.date ? `I caught the date (${shortDate(key)}) but no note. Try “Friday, dentist at ten”.` : SPEECH_ERRORS["no-speech"] };
     }
     const model = loadModel();
     const prev = model[key] && !model[key].deleted ? model[key].text : "";
@@ -280,28 +325,68 @@
         render();
       }
     });
+    return { ok: true };
+  }
+
+  /* --- quick entry sheet: type, or dictate with the keyboard's own mic key (always works on iPhone) --- */
+  function updateQuickTarget() {
+    const p = L.parseDatePhrase(quickInput.value, dateKey(now()));
+    quickTarget.innerHTML = "";
+    quickTarget.append("Goes to ");
+    const b = document.createElement("strong");
+    b.textContent = shortDate(p.date || chosenKey);
+    quickTarget.appendChild(b);
+    quickTarget.append(p.date ? " (from what you said)" : "");
+  }
+  function openQuickEntry(opts = {}) {
+    lastFocus = speakBtn;
+    document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
+    quickMsg.hidden = !opts.msg;
+    quickMsg.textContent = opts.msg || "";
+    quickInput.value = opts.text || "";
+    updateQuickTarget();
+    showSheet("quick");
+    quickInput.focus();
+    quickInput.setSelectionRange(quickInput.value.length, quickInput.value.length);
+  }
+  function submitQuick() {
+    const r = addSpokenNote(quickInput.value);
+    if (!r.ok) { quickMsg.hidden = false; quickMsg.textContent = r.error.startsWith("I didn't hear") ? "Type or dictate your note first." : r.error; quickInput.focus(); return; }
+    closeOverlay();
   }
 
   speakBtn.addEventListener("click", () => {
     if (speakCtl) { speakCtl.stop(); return; }
-    if (!speechSupported()) { showToast(UNSUPPORTED + " Tap a day to type a note.", { error: true, ms: 7000 }); return; }
     hideToast();
-    setSpeakUi(true, "");
+    if (!speechSupported()) { openQuickEntry({ msg: UNSUPPORTED + " Type your note below, or tap the microphone key on the keyboard." }); return; }
+    setSpeakUi("starting");
     speakCtl = listen({
-      onText: (text) => setSpeakUi(true, text),
-      onError: (code) => showToast(speechMessage(code), { error: true, ms: 7000 }),
-      onEnd: ({ text, errored }) => {
+      onStart: () => setSpeakUi("listening", ""),
+      onText: (text) => setSpeakUi("listening", text),
+      onEnd: ({ text, errored, code, quiet }) => {
         speakCtl = null;
         setSpeakUi(false);
-        if (errored) return;
-        if (!text) { showToast(SPEECH_ERRORS["no-speech"], { error: true }); return; }
-        addSpokenNote(text);
+        if (errored) {
+          if (FALLBACK_CODES.includes(code)) openQuickEntry({ msg: speechMessage(code), text });
+          else showToast(speechMessage(code), { error: true, ms: 7000 });
+          return;
+        }
+        if (!text) { if (!quiet) showToast(SPEECH_ERRORS["no-speech"], { error: true }); return; }
+        const r = addSpokenNote(text);
+        if (!r.ok) showToast(r.error, { error: true, ms: 7000 });
       }
     });
   });
+  typeBtn.addEventListener("click", () => {
+    if (speakCtl) { speakCtl.abort(); speakCtl = null; setSpeakUi(false); }
+    openQuickEntry({ msg: "" });
+  });
+  quickInput.addEventListener("input", updateQuickTarget);
+  quickAddBtn.addEventListener("click", submitQuick);
+  quickCancelBtn.addEventListener("click", closeOverlay);
 
   /* ---------- sheets ---------- */
-  const sheets = { note: sheet, backup: backupSheet, sync: syncSheet };
+  const sheets = { note: sheet, backup: backupSheet, sync: syncSheet, quick: quickSheet };
   function showSheet(name) {
     activeSheet = name;
     Object.entries(sheets).forEach(([k, el]) => { el.hidden = k !== name; });
