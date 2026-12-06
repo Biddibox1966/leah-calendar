@@ -1,4 +1,4 @@
-const CACHE = 'leah-calendar-v6';
+const CACHE = 'leah-calendar-v7';
 const SHELL = [
   './',
   'index.html',

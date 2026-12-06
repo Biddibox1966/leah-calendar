@@ -364,10 +364,58 @@
     return { sync: sync, test: test, getRemote: getRemote, putRemote: putRemote, contentsUrl: contentsUrl };
   }
 
+  /* ---------- copy a piece of a note to another calendar ---------- */
+  // The exact text picked in the textarea (start/end may come either way round), trimmed. '' when nothing real is picked.
+  function selectionText(value, start, end) {
+    var v = String(value == null ? '' : value);
+    var a = Math.max(0, Math.min(Number(start) || 0, Number(end) || 0));
+    var b = Math.min(v.length, Math.max(Number(start) || 0, Number(end) || 0));
+    if (b <= a) return '';
+    return tidySnippet(v.slice(a, b));
+  }
+  function tidySnippet(t) {
+    return String(t == null ? '' : t).replace(/\r\n?/g, '\n').split('\n').map(function (l) { return l.trim(); }).filter(Boolean).join('\n');
+  }
+  var normLine = function (l) { return l.replace(/\s+/g, ' ').trim().toLowerCase(); };
+  // Adds snippet to the end of prev on a NEW line (never overwrites). If prev already has those exact line(s) in a row, nothing is added.
+  function appendSnippet(prev, snippet) {
+    var p = String(prev == null ? '' : prev).replace(/\r\n?/g, '\n').trim();
+    var s = tidySnippet(snippet);
+    if (!s) return { text: p, added: false, duplicate: false, empty: true };
+    if (!p) return { text: s, added: true, duplicate: false, empty: false };
+    var pl = p.split('\n').map(normLine), sl = s.split('\n').map(normLine);
+    for (var i = 0; i + sl.length <= pl.length; i++) {
+      var same = true;
+      for (var j = 0; j < sl.length; j++) if (pl[i + j] !== sl[j]) { same = false; break; }
+      if (same) return { text: p, added: false, duplicate: true, empty: false };
+    }
+    return { text: p + '\n' + s, added: true, duplicate: false, empty: false };
+  }
+
+  // DISPLAY ONLY (the All view). byCal = { calendarId: noteText }; order = calendar ids in the order they should win ties.
+  // Every line of every note, trimmed; the same line (case-insensitive, spaces collapsed) in more than one calendar
+  // appears ONCE with all its owners. Never changes any stored note.
+  function mergeDayLines(byCal, order) {
+    var out = [], idx = Object.create(null);
+    (order || []).forEach(function (id) {
+      var t = byCal && byCal[id];
+      if (!t) return;
+      String(t).replace(/\r\n?/g, '\n').split('\n').forEach(function (raw) {
+        var line = raw.trim();
+        if (!line) return;
+        var k = normLine(line);
+        if (idx[k] === undefined) { idx[k] = out.length; out.push({ text: line, owners: [id] }); }
+        else if (out[idx[k]].owners.indexOf(id) < 0) out[idx[k]].owners.push(id);
+      });
+    });
+    return out;
+  }
+
   return {
     APP_NAME: APP_NAME, DATE_KEY: DATE_KEY,
     toKey: toKey, parseKey: parseKey, addDays: addDays, weekdayIndex: weekdayIndex, dayNum: dayNum,
     parseDatePhrase: parseDatePhrase,
+    selectionText: selectionText, appendSnippet: appendSnippet, mergeDayLines: mergeDayLines, normLine: normLine,
     mergeModels: mergeModels, sameModel: sameModel, liveNotes: liveNotes, migrateV1: migrateV1,
     buildDoc: buildDoc, parseDoc: parseDoc, normalizeEntry: normalizeEntry,
     b64encode: b64encode, b64decode: b64decode,

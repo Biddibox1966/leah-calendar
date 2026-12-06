@@ -11,6 +11,10 @@
     { id: "naomi", name: "Naomi", title: "Naomi's Calendar", possessive: "Naomi's calendar", accent: "#2B6BD6" }
   ];
   const calById = (id) => CALS.find((c) => c.id === id);
+  // The fourth tab. It is a VIEW of the three calendars, not a calendar: it has no notes of its own and is never in CALS (so backup, import and sync never see it).
+  const ALL = { id: "all", name: "All", title: "All Calendars", possessive: "All calendars", accent: "#4A4E69" };
+  const viewById = (id) => (id === "all" ? ALL : calById(id));
+  const OWNER_IDS = CALS.map((c) => c.id);
   const DEFAULT_REPO = "Biddibox1966/leah-calendar-notes";
   const DEFAULT_PATH = "notes.json";
   const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -40,6 +44,9 @@
   const syncSheet = $("syncSheet"), syncToken = $("syncToken"), syncRepo = $("syncRepo"), syncPath = $("syncPath");
   const syncStatus = $("syncStatus"), syncLast = $("syncLast");
   const syncSaveBtn = $("syncSaveBtn"), syncTestBtn = $("syncTestBtn"), syncCloseBtn = $("syncCloseBtn"), syncOffBtn = $("syncOffBtn");
+  const allSheet = $("allSheet"), allTitle = $("allTitle"), allList = $("allList"), allEmpty = $("allEmpty"), allTip = $("allTip"), allEditBtns = $("allEditBtns"), allCloseBtn = $("allCloseBtn");
+  const quickWho = $("quickWho");
+  const copyRow = $("copyRow"), copyHint = $("copyHint"), copyBtns = [$("copyBtnA"), $("copyBtnB")];
   const toast = $("toast"), toastMsg = $("toastMsg"), toastUndo = $("toastUndo");
 
   let cal = "leah";         // id of the calendar showing right now
@@ -47,7 +54,9 @@
   let selectedKey = null;   // day whose note sheet is open
   let chosenKey = null;     // last tapped day (or today): where "Speak a note" goes when no date is said
   let lastFocus = null;
-  let activeSheet = null;   // 'note' | 'backup' | 'sync'
+  let sheetCal = "leah";    // whose note the note sheet is editing (the shown calendar, or a person picked from the All view)
+  let reopenAll = null;     // date key: when the note sheet was opened from the All day sheet, closing it comes back there
+  let activeSheet = null;   // 'note' | 'backup' | 'sync' | 'quick' | 'all'
   let pendingImport = null;
   let toastTimer = null;
   let undoAction = null;
@@ -83,6 +92,7 @@
   // Dave and Naomi each get their own separate key.
   const notesKey = (id) => (id === "leah" ? V2_KEY : `${V2_KEY}:${id}`);
   function loadModel(id = cal) {
+    if (!calById(id)) return {};                       // "all" has no notes of its own: never read or write a made-up key
     const v2 = readJson(notesKey(id));
     if (v2 && typeof v2 === "object" && !Array.isArray(v2)) return v2;
     if (id !== "leah") return {};
@@ -92,6 +102,7 @@
     return model;
   }
   function writeModel(model, id = cal) {
+    if (!calById(id)) return;
     localStorage.setItem(notesKey(id), JSON.stringify(model));
     if (id === "leah") localStorage.setItem(V1_KEY, JSON.stringify(L.liveNotes(model)));
   }
@@ -105,6 +116,8 @@
 
   /* ---------- render ---------- */
   function render() {
+    if (cal === "all") { renderAll(); return; }
+    grid.classList.remove("all-view");
     const notes = loadNotes();
     const today = now();
     monthTitle.textContent = formatMonth(viewYear, viewMonth);
@@ -145,6 +158,66 @@
     }
     updateSpeakCaption();
   }
+
+  /* ---------- the All view: every note from all three calendars, colour-coded, shared lines shown once ---------- */
+  const allNotes = () => { const o = {}; OWNER_IDS.forEach((id) => { o[id] = loadNotes(id); }); return o; };
+  const dayLines = (notes, key) => { const by = {}; OWNER_IDS.forEach((id) => { by[id] = notes[id][key] || ""; }); return L.mergeDayLines(by, OWNER_IDS); };
+  const lineOwner = (line) => (line.owners.length === 1 ? line.owners[0] : "shared");
+  const ownerNames = (ids) => ids.map((id) => calById(id).name).join(", ");
+  const dot = (who) => { const d = document.createElement("span"); d.className = "od"; d.dataset.who = who; return d; };
+  const MAX_CELL_LINES = 2;
+  function renderAll() {
+    const notes = allNotes();
+    const today = now();
+    grid.classList.add("all-view");
+    monthTitle.textContent = formatMonth(viewYear, viewMonth);
+    grid.setAttribute("aria-label", monthTitle.textContent);
+    grid.innerHTML = "";
+    const start = startOfGrid(viewYear, viewMonth);
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = dateKey(d);
+      const lines = dayLines(notes, key);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "day";
+      btn.dataset.date = key;
+      btn.setAttribute("role", "gridcell");
+      if (d.getMonth() !== viewMonth) btn.classList.add("other");
+      if (isSameDay(d, today)) btn.classList.add("today");
+      if (key === chosenKey) btn.classList.add("chosen");
+      if (lines.length) btn.classList.add("has-note");
+      const num = document.createElement("span");
+      num.className = "num";
+      num.textContent = String(d.getDate());
+      btn.appendChild(num);
+      lines.slice(0, MAX_CELL_LINES).forEach((line) => {
+        const al = document.createElement("span");
+        al.className = "al";
+        al.dataset.owner = lineOwner(line);
+        const dots = document.createElement("span");
+        dots.className = "al-dots";
+        dots.setAttribute("aria-hidden", "true");
+        line.owners.forEach((who) => dots.appendChild(dot(who)));
+        const text = document.createElement("span");
+        text.className = "al-text";
+        text.textContent = line.text;
+        al.append(dots, text);
+        btn.appendChild(al);
+      });
+      if (lines.length > MAX_CELL_LINES) {
+        const more = document.createElement("span");
+        more.className = "al-more";
+        more.textContent = `+${lines.length - MAX_CELL_LINES} more`;
+        btn.appendChild(more);
+      }
+      const label = formatLongDate(d);
+      btn.setAttribute("aria-label", lines.length ? `${label}, ${lines.map((l) => `${l.text} (${ownerNames(l.owners)})`).join("; ")}` : label);
+      btn.addEventListener("click", () => (cal === "all" ? openAllSheet(key, btn) : openNoteSheet(key, btn)));
+      grid.appendChild(btn);
+    }
+    updateSpeakCaption();
+  }
   function updateSpeakCaption() {
     if (speaking) return;
     speakCaption.innerHTML = "";
@@ -152,6 +225,7 @@
     const b = document.createElement("strong");
     b.textContent = shortDate(chosenKey);
     speakCaption.appendChild(b);
+    if (cal === "all") speakCaption.append(". You'll choose whose calendar next.");
   }
   function goToToday() { const t = now(); viewYear = t.getFullYear(); viewMonth = t.getMonth(); render(); }
   function showMonthOf(key) {
@@ -163,12 +237,13 @@
   function hideToast() {
     clearTimeout(toastTimer);
     toast.hidden = true;
-    toast.classList.remove("error");
+    toast.classList.remove("error", "top");
     undoAction = null;
   }
   function showToast(msg, opts = {}) {
     clearTimeout(toastTimer);
     toast.classList.toggle("error", !!opts.error);
+    toast.classList.toggle("top", !!opts.top);
     toastMsg.textContent = msg;
     undoAction = opts.undo || null;
     toastUndo.hidden = !undoAction;
@@ -317,6 +392,7 @@
 
   // Parses "[add a note to] [date] note text", saves it, shows the toast. Returns { ok, error }.
   function addSpokenNote(text, id = cal) {
+    if (!calById(id)) return { ok: false, error: "Choose whose calendar this note is for." };
     const today = dateKey(now());
     const parsed = L.parseDatePhrase(text, today);
     const key = parsed.date || chosenKey;
@@ -353,7 +429,11 @@
   }
   function openQuickEntry(opts = {}) {
     lastFocus = speakBtn;
-    quickTitle.textContent = `Add a note to ${calById(cal).possessive}`;
+    const isAll = cal === "all";
+    quickTitle.textContent = isAll ? "Add a note: whose calendar?" : `Add a note to ${calById(cal).possessive}`;
+    quickSheet.classList.toggle("is-all", isAll);
+    quickWho.hidden = !isAll;
+    quickAddBtn.hidden = isAll;
     document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
     quickMsg.hidden = !opts.msg;
     quickMsg.textContent = opts.msg || "";
@@ -363,8 +443,8 @@
     quickInput.focus();
     quickInput.setSelectionRange(quickInput.value.length, quickInput.value.length);
   }
-  function submitQuick() {
-    const r = addSpokenNote(quickInput.value);
+  function submitQuick(who) {
+    const r = addSpokenNote(quickInput.value, who || cal);
     if (!r.ok) { quickMsg.hidden = false; quickMsg.textContent = r.error.startsWith("I didn't hear") ? "Type or dictate your note first." : r.error; quickInput.focus(); return; }
     closeOverlay();
   }
@@ -386,6 +466,7 @@
           return;
         }
         if (!text) { if (!quiet) showToast(SPEECH_ERRORS["no-speech"], { error: true }); return; }
+        if (cal === "all") { openQuickEntry({ text }); return; }   // the All view has no calendar of its own: show what was heard and ask whose it is
         const r = addSpokenNote(text);
         if (!r.ok) showToast(r.error, { error: true, ms: 7000 });
       }
@@ -396,11 +477,12 @@
     openQuickEntry({ msg: "" });
   });
   quickInput.addEventListener("input", updateQuickTarget);
-  quickAddBtn.addEventListener("click", submitQuick);
+  quickAddBtn.addEventListener("click", () => submitQuick());
+  quickWho.querySelectorAll(".who-btn").forEach((b) => b.addEventListener("click", () => submitQuick(b.dataset.who)));
   quickCancelBtn.addEventListener("click", closeOverlay);
 
   /* ---------- sheets ---------- */
-  const sheets = { note: sheet, backup: backupSheet, sync: syncSheet, quick: quickSheet };
+  const sheets = { note: sheet, backup: backupSheet, sync: syncSheet, quick: quickSheet, all: allSheet };
   function showSheet(name) {
     activeSheet = name;
     Object.entries(sheets).forEach(([k, el]) => { el.hidden = k !== name; });
@@ -409,6 +491,7 @@
   }
   function closeOverlay() {
     stopMic(true);
+    stopSelTracking();
     overlay.hidden = true;
     document.body.classList.remove("sheet-open");
     document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
@@ -416,19 +499,24 @@
     resetBackupPanel();
     syncToken.value = "";
     const focusEl = lastFocus;
+    const back = reopenAll;
+    reopenAll = null;
     selectedKey = null; activeSheet = null; lastFocus = null;
+    if (back) { openAllSheet(back); return; }          // the note editor was opened from the All day sheet: go back to it
     if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
   }
 
-  function openNoteSheet(key, fromBtn) {
+  function openNoteSheet(key, fromBtn, who) {
+    sheetCal = who && calById(who) ? who : (calById(cal) ? cal : "leah");
+    sheet.dataset.theme = sheetCal;
     selectedKey = key;
     chosenKey = key;
     lastFocus = fromBtn || document.querySelector(`.day[data-date="${key}"]`);
     document.querySelectorAll(".day").forEach((el) => { el.classList.remove("selected"); el.classList.toggle("chosen", el.dataset.date === key); });
     if (lastFocus) lastFocus.classList.add("selected");
     sheetTitle.textContent = formatLongDate(fromKey(key));
-    sheetOwner.textContent = calById(cal).possessive;
-    noteInput.value = loadNotes()[key] || "";
+    sheetOwner.textContent = calById(sheetCal).possessive;
+    noteInput.value = loadNotes(sheetCal)[key] || "";
     setMicUi(false);
     if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
     else { micBtn.hidden = true; setMicStatus(UNSUPPORTED); }
@@ -436,26 +524,290 @@
     showSheet("note");
     noteInput.focus();
     noteInput.setSelectionRange(noteInput.value.length, noteInput.value.length);
+    startSelTracking();
   }
   function saveSelected() {
     if (!selectedKey) return;
-    const model = loadModel();
+    const model = loadModel(sheetCal);
     setNoteText(model, selectedKey, noteInput.value);
-    saveModelFromEdit(model);
+    saveModelFromEdit(model, sheetCal);
     const key = selectedKey;
-    closeOverlay(); render();
+    render(); closeOverlay();
     const again = document.querySelector(`.day[data-date="${key}"]`);
-    if (again) again.focus();
+    if (again && overlay.hidden) again.focus();
   }
   function clearSelected() {
     if (!selectedKey) return;
-    const model = loadModel();
+    const model = loadModel(sheetCal);
     setNoteText(model, selectedKey, "");
-    saveModelFromEdit(model);
+    saveModelFromEdit(model, sheetCal);
     const key = selectedKey;
-    closeOverlay(); render();
+    render(); closeOverlay();
     const again = document.querySelector(`.day[data-date="${key}"]`);
-    if (again) again.focus();
+    if (again && overlay.hidden) again.focus();
+  }
+
+
+  /* ---------- copy part of a note (or the whole note) to another calendar ---------- */
+  // iOS clears the highlight when a button is tapped, so the selection is tracked all the time while the note is open
+  // and snapshotted the instant a copy button is touched (pointerdown/touchstart come BEFORE any focus change).
+  let selTrack = { start: 0, end: 0 };
+  let pressSnap = null;          // { start, end, t } taken when a copy button is pressed
+  let selPoll = null;
+  const SNAP_FRESH_MS = 2500;
+  const copyTargets = () => CALS.filter((c) => c.id !== sheetCal);
+  const snapFresh = () => pressSnap && Date.now() - pressSnap.t < SNAP_FRESH_MS;
+  function currentSelectionText(sel = selTrack) { return L.selectionText(noteInput.value, sel.start, sel.end); }
+  function readSelection() { return { start: noteInput.selectionStart || 0, end: noteInput.selectionEnd || 0 }; }
+  function trackSelection() {
+    if (activeSheet !== "note" || document.activeElement !== noteInput) return;
+    selTrack = readSelection();
+    refreshCopyUi();
+  }
+  function refreshCopyUi() {
+    if (activeSheet !== "note") return;
+    const targets = copyTargets();
+    const sel = currentSelectionText();
+    const whole = noteInput.value.trim();
+    const has = !!sel, any = has || !!whole;
+    copyBtns.forEach((b, i) => {
+      const c = targets[i];
+      if (b.dataset.target !== c.id) b.dataset.target = c.id;
+      const what = b.querySelector(".cb-what"), to = b.querySelector(".cb-to");
+      const w = has ? "Copy selected" : "Copy note", t = `to ${c.name}`;
+      if (what.textContent !== w) what.textContent = w;
+      if (to.textContent !== t) to.textContent = t;
+      b.setAttribute("aria-label", `${has ? "Copy selected text" : "Copy note"} to ${c.possessive}`);
+      if (b.disabled !== !any) b.disabled = !any;
+    });
+    copyHint.classList.toggle("has-sel", has);
+    let hint;
+    if (has) hint = `Only the highlighted words will be copied: “${truncate(sel.replace(/\s+/g, " "), 44)}”`;
+    else if (whole) hint = "Highlight the words you want to copy, or copy the whole note.";
+    else hint = "Type a note first, then you can copy it to another calendar.";
+    if (copyHint.textContent !== hint) copyHint.textContent = hint;
+  }
+  function startSelTracking() {
+    stopSelTracking();
+    selTrack = readSelection();
+    pressSnap = null;
+    refreshCopyUi();
+    selPoll = setInterval(() => { trackSelection(); refreshCopyUi(); }, 250);   // safety net for older iOS versions that skip selection events
+  }
+  function stopSelTracking() { clearInterval(selPoll); selPoll = null; pressSnap = null; }
+  ["select", "keyup", "mouseup", "pointerup", "click", "focus", "input"].forEach((ev) => noteInput.addEventListener(ev, () => setTimeout(trackSelection, 0)));
+  noteInput.addEventListener("touchend", () => { setTimeout(trackSelection, 0); setTimeout(trackSelection, 250); }, { passive: true });
+  noteInput.addEventListener("selectionchange", trackSelection);
+  document.addEventListener("selectionchange", trackSelection);
+  noteInput.addEventListener("blur", () => {
+    if (snapFresh()) return;                        // a copy button was just pressed: keep what was highlighted
+    setTimeout(() => {
+      if (snapFresh() || document.activeElement === noteInput) return;
+      selTrack = { start: noteInput.selectionStart || 0, end: noteInput.selectionStart || 0 };   // highlight is gone, so is the selection
+      refreshCopyUi();
+    }, 0);
+  });
+  noteInput.addEventListener("input", () => { selTrack = readSelection(); refreshCopyUi(); });
+
+  function takeSnap() {
+    const reading = document.activeElement === noteInput ? readSelection() : selTrack;
+    // iOS may already have collapsed the highlight by the time the second (mouse) event arrives: never let that overwrite a good snapshot
+    if (snapFresh() && pressSnap.start !== pressSnap.end && reading.start === reading.end) { pressSnap.t = Date.now(); return; }
+    pressSnap = { start: reading.start, end: reading.end, t: Date.now() };
+  }
+  copyBtns.forEach((b) => {
+    b.addEventListener("pointerdown", takeSnap);
+    b.addEventListener("touchstart", takeSnap, { passive: true });
+    b.addEventListener("mousedown", (e) => { takeSnap(); e.preventDefault(); });   // keeps the textarea focused, so the highlight stays
+    b.addEventListener("click", () => { copyNoteTo(b.dataset.target); });
+  });
+
+  function copyNoteTo(targetId) {
+    if (activeSheet !== "note" || !selectedKey || !calById(targetId) || targetId === sheetCal) return;
+    const key = selectedKey, src = sheetCal;
+    const sel = snapFresh() ? pressSnap : selTrack;
+    pressSnap = null;
+    const picked = L.selectionText(noteInput.value, sel.start, sel.end);
+    const snippet = picked || L.selectionText(noteInput.value, 0, noteInput.value.length);
+    const target = calById(targetId);
+    if (!snippet) { refreshCopyUi(); return; }
+    // 1. save what is in the box first, so nothing typed is lost
+    const sModel = loadModel(src), stored = sModel[key] && !sModel[key].deleted ? sModel[key].text : "";
+    if (noteInput.value.trim() !== stored.trim()) {
+      setNoteText(sModel, key, noteInput.value);
+      saveModelFromEdit(sModel, src);
+    }
+    // 2. append to the same date in the other calendar (new line, never overwrites, never duplicates)
+    const tModel = loadModel(targetId);
+    const prev = tModel[key] && !tModel[key].deleted ? tModel[key].text : "";
+    const r = L.appendSnippet(prev, snippet);
+    if (r.duplicate) {
+      showToast(`${target.possessive.replace(/^./, (ch) => ch.toUpperCase())} already has that on ${shortDate(key)}, so nothing was added.`, { top: true, ms: 7000 });
+    } else if (r.added) {
+      setNoteText(tModel, key, r.text);
+      saveModelFromEdit(tModel, targetId);
+      showToast(`Copied to ${target.possessive}, ${shortDate(key)}`, {
+        top: true, ms: 8000,
+        undo: () => {
+          const m = loadModel(targetId);
+          setNoteText(m, key, prev);
+          saveModelFromEdit(m, targetId);
+          render();
+        }
+      });
+    }
+    // 3. refresh the grid behind the sheet, keep the sheet open, and put the highlight back if iOS dropped it
+    render();
+    const again = document.querySelector(`.day[data-date="${key}"]`);
+    if (again) { again.classList.add("selected"); lastFocus = again; }
+    if (document.activeElement !== noteInput) {
+      noteInput.focus({ preventScroll: true });
+      try { noteInput.setSelectionRange(Math.min(sel.start, sel.end), Math.max(sel.start, sel.end)); } catch { /* ignore */ }
+    }
+    selTrack = readSelection();
+    refreshCopyUi();
+  }
+
+
+  /* ---------- All view: the day sheet (every line once, owners shown, copy + edit work on the real person's note) ---------- */
+  let allLines = [];               // merged lines currently listed in the day sheet
+  let allSel = null;               // { row, text }: what is highlighted inside a listed note right now
+  let allSnap = null;              // { row, text, t } taken when one of that row's copy buttons is pressed
+  const allSnapFresh = () => allSnap && Date.now() - allSnap.t < SNAP_FRESH_MS;
+  function readAllSelection() {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const node = sel.getRangeAt(0).commonAncestorContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    const p = el && el.closest ? el.closest(".all-text") : null;
+    if (!p) return null;
+    const text = L.selectionText(sel.toString(), 0, sel.toString().length);
+    if (!text) return null;
+    return { row: Number(p.closest(".all-line").dataset.i), text };
+  }
+  function refreshAllCopyLabels() {
+    allList.querySelectorAll(".all-line").forEach((rowEl) => {
+      const i = Number(rowEl.dataset.i);
+      const partial = allSel && allSel.row === i;
+      rowEl.querySelectorAll(".copy-btn").forEach((b) => {
+        const t = `${partial ? "Copy selected" : "Copy"} to ${calById(b.dataset.target).name}`;
+        if (b.textContent !== t) b.textContent = t;
+        b.setAttribute("aria-label", `${partial ? "Copy the highlighted words" : "Copy this note"} to ${calById(b.dataset.target).possessive}`);
+      });
+    });
+  }
+  document.addEventListener("selectionchange", () => {
+    if (activeSheet !== "all") return;
+    const s = readAllSelection();
+    if (s || !allSnapFresh()) { allSel = s; refreshAllCopyLabels(); }
+  });
+
+  function buildAllList(key) {
+    const notes = allNotes();
+    allLines = dayLines(notes, key);
+    allSel = null; allSnap = null;
+    allList.innerHTML = "";
+    allLines.forEach((line, i) => {
+      const row = document.createElement("article");
+      row.className = "all-line";
+      row.dataset.i = String(i);
+      row.dataset.owner = lineOwner(line);
+      const owners = document.createElement("div");
+      owners.className = "all-owners";
+      line.owners.forEach((who) => {
+        const chip = document.createElement("span");
+        chip.className = "chip"; chip.dataset.who = who;
+        const i2 = document.createElement("i");
+        chip.append(i2, calById(who).name);
+        owners.appendChild(chip);
+      });
+      const text = document.createElement("p");
+      text.className = "all-text";
+      text.textContent = line.text;
+      row.append(owners, text);
+      const missing = CALS.filter((c) => !line.owners.includes(c.id));   // only people who don't already have this line
+      if (missing.length) {
+        const box = document.createElement("div");
+        box.className = "all-copy";
+        missing.forEach((c) => {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "copy-btn"; b.dataset.target = c.id; b.dataset.row = String(i);
+          b.textContent = `Copy to ${c.name}`;
+          b.setAttribute("aria-label", `Copy this note to ${c.possessive}`);
+          const snap = () => { const cur = readAllSelection(); allSnap = { row: i, text: cur && cur.row === i ? cur.text : (allSnapFresh() && allSnap.row === i ? allSnap.text : ""), t: Date.now() }; };
+          b.addEventListener("pointerdown", snap);
+          b.addEventListener("touchstart", snap, { passive: true });
+          b.addEventListener("mousedown", (e) => { snap(); e.preventDefault(); });   // keeps the highlight
+          b.addEventListener("click", () => copyLineTo(i, c.id));
+          box.appendChild(b);
+        });
+        row.appendChild(box);
+      } else {
+        const p = document.createElement("p");
+        p.className = "all-all";
+        p.textContent = "Everyone has this one.";
+        row.appendChild(p);
+      }
+      allList.appendChild(row);
+    });
+    allEmpty.hidden = allLines.length > 0;
+    allTip.hidden = !allLines.some((l) => l.owners.length < OWNER_IDS.length);
+    allEditBtns.querySelectorAll(".who-btn").forEach((b) => {
+      const c = calById(b.dataset.who);
+      b.textContent = notes[c.id][key] ? `Edit ${c.name}'s note` : `Add ${c.name}'s note`;
+    });
+  }
+  function openAllSheet(key, fromBtn) {
+    selectedKey = key;
+    chosenKey = key;
+    lastFocus = fromBtn || document.querySelector(`.day[data-date="${key}"]`);
+    document.querySelectorAll(".day").forEach((el) => { el.classList.remove("selected"); el.classList.toggle("chosen", el.dataset.date === key); });
+    if (lastFocus) lastFocus.classList.add("selected");
+    allTitle.textContent = formatLongDate(fromKey(key));
+    buildAllList(key);
+    updateSpeakCaption();
+    showSheet("all");
+    allCloseBtn.focus({ preventScroll: true });
+  }
+  allEditBtns.querySelectorAll(".who-btn").forEach((b) => b.addEventListener("click", () => {
+    const key = selectedKey;
+    if (!key) return;
+    const keep = lastFocus;
+    reopenAll = key;                         // closing the editor (Save, Cancel, Clear) comes back to this sheet
+    openNoteSheet(key, keep, b.dataset.who);
+  }));
+  allCloseBtn.addEventListener("click", closeOverlay);
+
+  function copyLineTo(i, targetId) {
+    const key = selectedKey, line = allLines[i];
+    if (activeSheet !== "all" || !key || !line || !calById(targetId) || line.owners.includes(targetId)) return;
+    const snap = allSnapFresh() && allSnap.row === i ? allSnap.text : (allSel && allSel.row === i ? allSel.text : "");
+    allSnap = null;
+    const snippet = snap || line.text;
+    const target = calById(targetId);
+    const tModel = loadModel(targetId);
+    const prev = tModel[key] && !tModel[key].deleted ? tModel[key].text : "";
+    const r = L.appendSnippet(prev, snippet);
+    if (r.duplicate) {
+      showToast(`${target.possessive.replace(/^./, (ch) => ch.toUpperCase())} already has that on ${shortDate(key)}, so nothing was added.`, { top: true, ms: 7000 });
+    } else if (r.added) {
+      setNoteText(tModel, key, r.text);
+      saveModelFromEdit(tModel, targetId);
+      showToast(`Copied to ${target.possessive}, ${shortDate(key)}`, {
+        top: true, ms: 8000,
+        undo: () => {
+          const m = loadModel(targetId);
+          setNoteText(m, key, prev);
+          saveModelFromEdit(m, targetId);
+          render();
+          if (activeSheet === "all" && selectedKey === key) buildAllList(key);
+        }
+      });
+    }
+    render();
+    const again = document.querySelector(`.day[data-date="${key}"]`);
+    if (again) { again.classList.add("selected"); lastFocus = again; }
+    buildAllList(key);
   }
 
   /* ---------- backup ---------- */
@@ -586,7 +938,7 @@
     fetch: (...a) => window.fetch(...a),
     getConfig: getCfg,
     getModel: () => loadModel("leah"),                       // sync covers Leah's calendar only
-    setModel: (m) => { writeModel(m, "leah"); if (cal === "leah") render(); },
+    setModel: (m) => { writeModel(m, "leah"); if (cal === "leah" || cal === "all") render(); },
     getState: getSyncState,
     setState: setSyncState,
     nowIso,
@@ -690,14 +1042,14 @@
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   const tabs = [...document.querySelectorAll(".cal-tab")];
   function applyTheme() {
-    const c = calById(cal);
+    const c = viewById(cal);
     document.documentElement.dataset.cal = c.id;
     if (themeMeta) themeMeta.setAttribute("content", c.accent);
     calName.textContent = c.title;
     tabs.forEach((t) => { t.setAttribute("aria-selected", String(t.dataset.cal === c.id)); t.tabIndex = t.dataset.cal === c.id ? 0 : -1; });
   }
   function setCal(id) {
-    if (!calById(id) || id === cal) return;
+    if (!viewById(id) || id === cal) return;
     if (speakCtl) { speakCtl.abort(); speakCtl = null; setSpeakUi(false); }   // never let a half-heard note land in the wrong calendar
     hideToast();
     cal = id;
@@ -752,7 +1104,7 @@
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 
   chosenKey = dateKey(now());
-  { let saved = null; try { saved = localStorage.getItem(CAL_KEY); } catch { /* ignore */ } cal = calById(saved) ? saved : "leah"; }
+  { let saved = null; try { saved = localStorage.getItem(CAL_KEY); } catch { /* ignore */ } cal = viewById(saved) ? saved : "leah"; }
   applyTheme();
   loadModel("leah"); // runs the one-time v1 -> v2 migration for Leah's notes before the first render
   goToToday();

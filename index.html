@@ -21,10 +21,11 @@
     <header class="top">
       <h1 id="calName" class="cal-name">Leah's Calendar</h1>
       <div class="cal-tabs-wrap">
-        <div class="cal-tabs" role="tablist" aria-label="Choose a calendar">
+        <div class="cal-tabs" role="tablist" aria-label="Choose a calendar, or All to see every note">
           <button type="button" role="tab" class="cal-tab" id="tab-leah" data-cal="leah" aria-selected="true">Leah</button>
           <button type="button" role="tab" class="cal-tab" id="tab-dave" data-cal="dave" aria-selected="false">Dave</button>
           <button type="button" role="tab" class="cal-tab" id="tab-naomi" data-cal="naomi" aria-selected="false">Naomi</button>
+          <button type="button" role="tab" class="cal-tab" id="tab-all" data-cal="all" aria-selected="false">All</button>
         </div>
       </div>
       <div class="month-row">
@@ -75,6 +76,13 @@
         <span id="micLabel">Tap to speak</span>
       </button>
       <p id="micStatus" class="mic-status" aria-live="polite" hidden></p>
+      <div id="copyRow" class="copy-row" role="group" aria-label="Copy to another calendar">
+        <p id="copyHint" class="copy-hint" aria-live="polite">Highlight the words you want to copy, or copy the whole note.</p>
+        <div class="copy-btns">
+          <button type="button" id="copyBtnA" class="copy-btn" data-target="dave"><span class="cb-what">Copy note</span> <span class="cb-to">to Dave</span></button>
+          <button type="button" id="copyBtnB" class="copy-btn" data-target="naomi"><span class="cb-what">Copy note</span> <span class="cb-to">to Naomi</span></button>
+        </div>
+      </div>
       <div class="actions">
         <button type="button" id="cancelBtn" class="btn ghost">Cancel</button>
         <button type="button" id="clearBtn" class="btn danger">Clear</button>
@@ -90,10 +98,31 @@
       <textarea id="quickInput" class="quick-input" maxlength="280" rows="4" placeholder="e.g. Friday, dentist at ten"></textarea>
       <p class="quick-tip">Tip: tap the microphone key on your keyboard to talk. Start with a date, like “December 10th”, to choose the day.</p>
       <p id="quickTarget" class="quick-target" aria-live="polite"></p>
+      <div id="quickWho" class="quick-who" role="group" aria-label="Whose calendar is this note for?" hidden>
+        <button type="button" class="who-btn" data-who="leah">Add to Leah</button>
+        <button type="button" class="who-btn" data-who="dave">Add to Dave</button>
+        <button type="button" class="who-btn" data-who="naomi">Add to Naomi</button>
+      </div>
       <div class="actions">
         <button type="button" id="quickCancelBtn" class="btn ghost">Cancel</button>
         <button type="button" id="quickAddBtn" class="btn primary">Add note</button>
       </div>
+    </div>
+
+    <div id="allSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="allTitle" hidden>
+      <div class="handle" aria-hidden="true"></div>
+      <p class="sheet-owner">All calendars</p>
+      <h2 id="allTitle">Date</h2>
+      <p id="allEmpty" class="all-empty" hidden>No notes on this day yet.</p>
+      <p id="allTip" class="all-tip" hidden>Tip: press and hold on a note to highlight just some words, then copy only those.</p>
+      <div id="allList" class="all-list"></div>
+      <p class="all-edit-lead">Add or change a note for:</p>
+      <div id="allEditBtns" class="all-edit-btns">
+        <button type="button" class="who-btn" data-who="leah"></button>
+        <button type="button" class="who-btn" data-who="dave"></button>
+        <button type="button" class="who-btn" data-who="naomi"></button>
+      </div>
+      <div class="actions one"><button type="button" id="allCloseBtn" class="btn ghost">Close</button></div>
     </div>
 
     <div id="backupSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="backupTitle" hidden>
