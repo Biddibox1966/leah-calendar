@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Leah's Calendar</title>
   <meta name="description" content="A simple month calendar for notes.">
-  <meta name="theme-color" content="#C72850">
+  <meta name="theme-color" content="#1B7F57">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -19,23 +19,19 @@
 <body>
   <div class="app">
     <header class="top">
-      <p class="brand">
-        <svg class="blossom" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="2.2" fill="#C72850"/>
-          <ellipse cx="12" cy="6.2" rx="3.1" ry="4.2" fill="#E58AA3"/>
-          <ellipse cx="12" cy="17.8" rx="3.1" ry="4.2" fill="#D9A0E0"/>
-          <ellipse cx="6.2" cy="12" rx="4.2" ry="3.1" fill="#F0A3B6"/>
-          <ellipse cx="17.8" cy="12" rx="4.2" ry="3.1" fill="#C9B6F0"/>
-          <ellipse cx="7.6" cy="7.6" rx="3" ry="3.4" transform="rotate(-45 7.6 7.6)" fill="#FFD0DC"/>
-          <ellipse cx="16.4" cy="7.6" rx="3" ry="3.4" transform="rotate(45 16.4 7.6)" fill="#E8D4F8"/>
-        </svg>
-        Leah's Calendar
-      </p>
+      <h1 id="calName" class="cal-name">Leah's Calendar</h1>
+      <div class="cal-tabs-wrap">
+        <div class="cal-tabs" role="tablist" aria-label="Choose a calendar">
+          <button type="button" role="tab" class="cal-tab" id="tab-leah" data-cal="leah" aria-selected="true">Leah</button>
+          <button type="button" role="tab" class="cal-tab" id="tab-dave" data-cal="dave" aria-selected="false">Dave</button>
+          <button type="button" role="tab" class="cal-tab" id="tab-naomi" data-cal="naomi" aria-selected="false">Naomi</button>
+        </div>
+      </div>
       <div class="month-row">
         <button type="button" id="prevBtn" class="nav-btn" aria-label="Previous month">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 L8 12 L15 19" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
-        <h1 id="monthTitle">Month</h1>
+        <h2 id="monthTitle">Month</h2>
         <button type="button" id="nextBtn" class="nav-btn" aria-label="Next month">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 L16 12 L9 19" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
@@ -70,6 +66,7 @@
   <div id="overlay" class="overlay" hidden>
     <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
       <div class="handle" aria-hidden="true"></div>
+      <p id="sheetOwner" class="sheet-owner">Leah's calendar</p>
       <h2 id="sheetTitle">Date</h2>
       <label for="noteInput" class="sr-only">Note for this date</label>
       <textarea id="noteInput" maxlength="280" rows="5" placeholder="Add a short note…"></textarea>
@@ -124,7 +121,7 @@
     <div id="syncSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="syncTitle" hidden>
       <div class="handle" aria-hidden="true"></div>
       <h2 id="syncTitle">Sync</h2>
-      <p class="backup-lead">Keep your notes in a private online file so they match on every device. Off by default. The key stays on this phone only.</p>
+      <p class="backup-lead">Keep Leah's notes in a private online file so they match on every device (only Leah's calendar is synced). Off by default. The key stays on this phone only.</p>
       <label class="field"><span>Key (GitHub fine-grained token)</span>
         <input id="syncToken" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste key once">
       </label>

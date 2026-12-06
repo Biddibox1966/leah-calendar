@@ -4,6 +4,13 @@
   const V2_KEY = "leahcal:v2:notes";        // canonical { date: { text, updated, deleted? } }
   const CFG_KEY = "leahcal:v2:sync";        // { enabled, token, repo, path }  (token lives ONLY here, never in code)
   const STATE_KEY = "leahcal:v2:syncstate"; // { sha, lastSynced, status, message, dirty }
+  const CAL_KEY = "leahcal:v2:current";     // id of the calendar shown last, so the app reopens on it
+  const CALS = [   // order matters: the tabs show them in this order
+    { id: "leah", name: "Leah", title: "Leah's Calendar", possessive: "Leah's calendar", accent: "#1B7F57" },
+    { id: "dave", name: "Dave", title: "Dave's Calendar", possessive: "Dave's calendar", accent: "#C42B45" },
+    { id: "naomi", name: "Naomi", title: "Naomi's Calendar", possessive: "Naomi's calendar", accent: "#2B6BD6" }
+  ];
+  const calById = (id) => CALS.find((c) => c.id === id);
   const DEFAULT_REPO = "Biddibox1966/leah-calendar-notes";
   const DEFAULT_PATH = "notes.json";
   const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -17,6 +24,7 @@
   const SYNC_ENABLED = window.__TEST_SYNC_ENABLED === true || false;
 
   const $ = (id) => document.getElementById(id);
+  const calName = $("calName"), sheetOwner = $("sheetOwner"), quickTitle = $("quickTitle");
   const monthTitle = $("monthTitle"), grid = $("grid"), prevBtn = $("prevBtn"), nextBtn = $("nextBtn");
   const todayBtn = $("todayBtn"), speakBtn = $("speakBtn"), speakLabel = $("speakLabel"), speakCaption = $("speakCaption");
   const backupBtn = $("backupBtn"), syncBtn = $("syncBtn");
@@ -34,6 +42,7 @@
   const syncSaveBtn = $("syncSaveBtn"), syncTestBtn = $("syncTestBtn"), syncCloseBtn = $("syncCloseBtn"), syncOffBtn = $("syncOffBtn");
   const toast = $("toast"), toastMsg = $("toastMsg"), toastUndo = $("toastUndo");
 
+  let cal = "leah";         // id of the calendar showing right now
   let viewYear, viewMonth;
   let selectedKey = null;   // day whose note sheet is open
   let chosenKey = null;     // last tapped day (or today): where "Speak a note" goes when no date is said
@@ -70,24 +79,28 @@
   const nowIso = () => new Date().toISOString();
 
   function readJson(key) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; } }
-  function loadModel() {
-    const v2 = readJson(V2_KEY);
+  // Leah's calendar keeps the ORIGINAL storage keys (so her existing notes never move and an older cached version still works).
+  // Dave and Naomi each get their own separate key.
+  const notesKey = (id) => (id === "leah" ? V2_KEY : `${V2_KEY}:${id}`);
+  function loadModel(id = cal) {
+    const v2 = readJson(notesKey(id));
     if (v2 && typeof v2 === "object" && !Array.isArray(v2)) return v2;
+    if (id !== "leah") return {};
     const v1 = readJson(V1_KEY);                     // first run after upgrade: migrate, no note lost
     const model = L.migrateV1(v1 && typeof v1 === "object" ? v1 : {}, nowIso());
-    writeModel(model);
+    writeModel(model, "leah");
     return model;
   }
-  function writeModel(model) {
-    localStorage.setItem(V2_KEY, JSON.stringify(model));
-    localStorage.setItem(V1_KEY, JSON.stringify(L.liveNotes(model)));
+  function writeModel(model, id = cal) {
+    localStorage.setItem(notesKey(id), JSON.stringify(model));
+    if (id === "leah") localStorage.setItem(V1_KEY, JSON.stringify(L.liveNotes(model)));
   }
-  const loadNotes = () => L.liveNotes(loadModel());
+  const loadNotes = (id = cal) => L.liveNotes(loadModel(id));
   function setNoteText(model, key, text) { // text '' => tombstone
     const t = String(text || "").trim();
     model[key] = t ? { text: t, updated: stamp() } : { text: "", updated: stamp(), deleted: true };
   }
-  function saveModelFromEdit(model) { writeModel(model); queueSync(); }
+  function saveModelFromEdit(model, id = cal) { writeModel(model, id); if (id === "leah") queueSync(); }
   const previewText = (t) => String(t || "").replace(/\s+/g, " ").trim();
 
   /* ---------- render ---------- */
@@ -303,7 +316,7 @@
   const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
 
   // Parses "[add a note to] [date] note text", saves it, shows the toast. Returns { ok, error }.
-  function addSpokenNote(text) {
+  function addSpokenNote(text, id = cal) {
     const today = dateKey(now());
     const parsed = L.parseDatePhrase(text, today);
     const key = parsed.date || chosenKey;
@@ -311,17 +324,17 @@
     if (!note) {
       return { ok: false, error: parsed.date ? `I caught the date (${shortDate(key)}) but no note. Try “Friday, dentist at ten”.` : SPEECH_ERRORS["no-speech"] };
     }
-    const model = loadModel();
+    const model = loadModel(id);
     const prev = model[key] && !model[key].deleted ? model[key].text : "";
     setNoteText(model, key, prev ? `${prev}\n${note}` : note);
-    saveModelFromEdit(model);
+    saveModelFromEdit(model, id);
     showMonthOf(key);
     render();
-    showToast(`Added to ${shortDate(key)}: ${truncate(note, 60)}`, {
+    showToast(`Added to ${calById(id).possessive}, ${shortDate(key)}: ${truncate(note, 60)}`, {
       undo: () => {
-        const m = loadModel();
+        const m = loadModel(id);
         setNoteText(m, key, prev);
-        saveModelFromEdit(m);
+        saveModelFromEdit(m, id);
         render();
       }
     });
@@ -340,6 +353,7 @@
   }
   function openQuickEntry(opts = {}) {
     lastFocus = speakBtn;
+    quickTitle.textContent = `Add a note to ${calById(cal).possessive}`;
     document.querySelectorAll(".day.selected").forEach((el) => el.classList.remove("selected"));
     quickMsg.hidden = !opts.msg;
     quickMsg.textContent = opts.msg || "";
@@ -413,6 +427,7 @@
     document.querySelectorAll(".day").forEach((el) => { el.classList.remove("selected"); el.classList.toggle("chosen", el.dataset.date === key); });
     if (lastFocus) lastFocus.classList.add("selected");
     sheetTitle.textContent = formatLongDate(fromKey(key));
+    sheetOwner.textContent = calById(cal).possessive;
     noteInput.value = loadNotes()[key] || "";
     setMicUi(false);
     if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
@@ -447,7 +462,7 @@
   function resetBackupPanel() {
     pendingImport = null;
     backupLead.hidden = false;
-    backupLead.textContent = "Save a copy of your notes, or restore a backup.";
+    backupLead.textContent = "Save a copy of all three calendars, or restore a backup.";
     backupStatus.hidden = true; backupStatus.textContent = ""; backupStatus.classList.remove("error");
     backupMainActions.hidden = false; restoreChoices.hidden = true; replaceConfirm.hidden = true;
     importFile.value = "";
@@ -459,10 +474,14 @@
     showSheet("backup");
     exportBtn.focus();
   }
-  function buildBackup() {
-    const model = loadModel(), notes = {};
-    Object.keys(L.liveNotes(model)).forEach((k) => { notes[k] = { text: model[k].text, updated: model[k].updated }; });
-    return { app: L.APP_NAME, format: 2, exported: dateKey(now()), updated: nowIso(), notes };
+  function buildBackup() { // format 3: all three calendars, each with its own notes
+    const calendars = {};
+    CALS.forEach((c) => {
+      const model = loadModel(c.id), notes = {};
+      Object.keys(L.liveNotes(model)).forEach((k) => { notes[k] = { text: model[k].text, updated: model[k].updated }; });
+      calendars[c.id] = { name: c.name, notes };
+    });
+    return { app: L.APP_NAME, format: 3, exported: dateKey(now()), updated: nowIso(), calendars };
   }
   const backupFilename = () => `leahs-calendar-backup-${dateKey(now())}.json`;
   function downloadBackupFile(file) {
@@ -481,42 +500,66 @@
     }
     downloadBackupFile(file);
   }
-  function parseBackup(text) { // accepts new format 2 and old format 1 backups
+  function liveTextMap(parsedNotes) {
+    const notes = {};
+    Object.keys(parsedNotes).forEach((k) => { if (!parsedNotes[k].deleted) notes[k] = parsedNotes[k].text.trim(); });
+    return notes;
+  }
+  // Accepts format 3 (all calendars), format 2 and the old format 1 (those two belong to Leah's calendar).
+  function parseBackup(text) {
     let data;
     try { data = JSON.parse(text); } catch { return { error: BACKUP_ERROR }; }
+    if (data && typeof data === "object" && !Array.isArray(data) && data.calendars !== undefined) {
+      const cs = data.calendars;
+      if (!cs || typeof cs !== "object" || Array.isArray(cs)) return { error: BACKUP_ERROR };
+      const byCal = {};
+      for (const id of Object.keys(cs)) {
+        if (!calById(id)) continue;                              // ignore calendars this app doesn't know
+        const parsed = L.parseDoc(cs[id], nowIso());
+        if (parsed.error) return { error: BACKUP_ERROR };
+        byCal[id] = liveTextMap(parsed.notes);
+      }
+      if (!Object.keys(byCal).length) return { error: BACKUP_ERROR };
+      return { byCal, legacy: false };
+    }
     const parsed = L.parseDoc(data, nowIso());
     if (parsed.error) return { error: BACKUP_ERROR };
-    const notes = {};
-    Object.keys(parsed.notes).forEach((k) => { if (!parsed.notes[k].deleted) notes[k] = parsed.notes[k].text.trim(); });
-    return { notes };
+    return { byCal: { leah: liveTextMap(parsed.notes) }, legacy: true };
   }
   function showBackupError(message) {
     pendingImport = null;
     backupStatus.hidden = false; backupStatus.classList.add("error"); backupStatus.textContent = message;
     backupMainActions.hidden = false; restoreChoices.hidden = true; replaceConfirm.hidden = true;
   }
-  function showRestoreChoices(notes) {
-    pendingImport = notes;
-    const n = Object.keys(notes).length;
+  const importCals = () => (pendingImport ? CALS.filter((c) => pendingImport.byCal[c.id]) : []);
+  function showRestoreChoices(imp) {
+    pendingImport = imp;
+    const counts = importCals().map((c) => ({ c, n: Object.keys(imp.byCal[c.id]).length }));
+    const total = counts.reduce((t, x) => t + x.n, 0);
     backupStatus.hidden = false; backupStatus.classList.remove("error");
-    backupStatus.textContent = n === 1 ? "This backup has 1 note." : `This backup has ${n} notes.`;
+    let msg = total === 1 ? "This backup has 1 note." : `This backup has ${total} notes.`;
+    if (imp.legacy) msg += " It is an older backup, so it goes into Leah's calendar.";
+    else msg += " " + counts.map((x) => `${x.c.name}: ${x.n}`).join(", ") + ".";
+    backupStatus.textContent = msg;
     backupLead.hidden = true; backupMainActions.hidden = true; restoreChoices.hidden = false; replaceConfirm.hidden = true;
     mergeBtn.focus();
   }
   function showReplaceConfirm() {
     backupStatus.hidden = false; backupStatus.classList.remove("error");
-    backupStatus.textContent = "Replace all current notes with this backup? This cannot be undone.";
+    backupStatus.textContent = `Replace all notes in ${importCals().map((c) => c.possessive).join(", ")} with this backup? This cannot be undone.`;
     backupMainActions.hidden = true; restoreChoices.hidden = true; replaceConfirm.hidden = false;
     replaceNoBtn.focus();
   }
   function applyImport(mode) {
     if (!pendingImport) return;
-    const model = loadModel();
-    if (mode === "replace") {
-      Object.keys(model).forEach((k) => { if (!(k in pendingImport) && !model[k].deleted) setNoteText(model, k, ""); });
-    }
-    Object.keys(pendingImport).forEach((k) => setNoteText(model, k, pendingImport[k]));
-    saveModelFromEdit(model);
+    importCals().forEach((c) => {
+      const notes = pendingImport.byCal[c.id], model = loadModel(c.id);
+      if (mode === "replace") {      // only the calendars that are IN the backup are replaced; the others are left alone
+        Object.keys(model).forEach((k) => { if (!(k in notes) && !model[k].deleted) setNoteText(model, k, ""); });
+      }
+      Object.keys(notes).forEach((k) => setNoteText(model, k, notes[k]));
+      saveModelFromEdit(model, c.id);
+    });
     pendingImport = null;
     closeOverlay(); render(); backupBtn.focus();
   }
@@ -528,7 +571,7 @@
     try { text = await file.text(); } catch { showBackupError(BACKUP_ERROR); return; }
     const parsed = parseBackup(text);
     if (parsed.error) { showBackupError(parsed.error); return; }
-    showRestoreChoices(parsed.notes);
+    showRestoreChoices(parsed);
   }
 
   /* ---------- sync ---------- */
@@ -542,8 +585,8 @@
   const client = L.createSyncClient({
     fetch: (...a) => window.fetch(...a),
     getConfig: getCfg,
-    getModel: loadModel,
-    setModel: (m) => { writeModel(m); render(); },
+    getModel: () => loadModel("leah"),                       // sync covers Leah's calendar only
+    setModel: (m) => { writeModel(m, "leah"); if (cal === "leah") render(); },
     getState: getSyncState,
     setState: setSyncState,
     nowIso,
@@ -643,6 +686,35 @@
     refreshSyncUi();
   });
 
+  /* ---------- calendar switcher + theme ---------- */
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const tabs = [...document.querySelectorAll(".cal-tab")];
+  function applyTheme() {
+    const c = calById(cal);
+    document.documentElement.dataset.cal = c.id;
+    if (themeMeta) themeMeta.setAttribute("content", c.accent);
+    calName.textContent = c.title;
+    tabs.forEach((t) => { t.setAttribute("aria-selected", String(t.dataset.cal === c.id)); t.tabIndex = t.dataset.cal === c.id ? 0 : -1; });
+  }
+  function setCal(id) {
+    if (!calById(id) || id === cal) return;
+    if (speakCtl) { speakCtl.abort(); speakCtl = null; setSpeakUi(false); }   // never let a half-heard note land in the wrong calendar
+    hideToast();
+    cal = id;
+    try { localStorage.setItem(CAL_KEY, id); } catch { /* private mode: it just won't be remembered */ }
+    applyTheme();
+    render();
+  }
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => setCal(t.dataset.cal));
+    t.addEventListener("keydown", (e) => {   // arrow keys move between calendars, as tabs normally do
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      setCal(n.dataset.cal); n.focus();
+    });
+  });
+
   /* ---------- wiring ---------- */
   prevBtn.addEventListener("click", () => { viewMonth -= 1; if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; } render(); });
   nextBtn.addEventListener("click", () => { viewMonth += 1; if (viewMonth > 11) { viewMonth = 0; viewYear += 1; } render(); });
@@ -680,7 +752,9 @@
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 
   chosenKey = dateKey(now());
-  loadModel(); // runs the one-time v1 -> v2 migration before the first render
+  { let saved = null; try { saved = localStorage.getItem(CAL_KEY); } catch { /* ignore */ } cal = calById(saved) ? saved : "leah"; }
+  applyTheme();
+  loadModel("leah"); // runs the one-time v1 -> v2 migration for Leah's notes before the first render
   goToToday();
   refreshSyncUi();
   if (syncOn()) { runSync(); startPolling(); }

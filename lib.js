@@ -107,6 +107,11 @@
     var m, date = null, len = 0, yearGiven;
     var T = parseKey(today);
 
+    // "Friday 11 December", "Friday the 11th", "Saturday, 12/12": a weekday name in front of an explicit date. The explicit date wins.
+    if ((m = new RegExp('^(?:' + WD_RE + ')\\b,?\\s+(?=(?:the\\s+)?\\d|(?:' + MO_RE + ')\\b)', 'i').exec(s))) {
+      var inner = parseDatePhrase(s.slice(m[0].length), today);
+      if (inner.date) return { date: inner.date, note: hadCmd ? inner.note.replace(AFTER_CMD_RE, '') : inner.note, matched: s.slice(0, m[0].length) + inner.matched };
+    }
     // day after tomorrow / day before yesterday
     if ((m = /^(?:the\s+)?day\s+after\s+tomorrow\b/i.exec(s))) { date = addDays(today, 2); len = m[0].length; }
     else if ((m = /^(?:the\s+)?day\s+before\s+yesterday\b/i.exec(s))) { date = addDays(today, -2); len = m[0].length; }
