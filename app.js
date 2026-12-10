@@ -286,19 +286,24 @@
   const logSpeech = (ev) => { speechLog.push(ev); if (speechLog.length > 40) speechLog.shift(); };
 
   // Starts recognition. MUST be called straight from a tap (iOS needs a user gesture): nothing is awaited before start().
-  // h: onStart(), onText(text), onEnd({ text, errored, code })  (onEnd always fires exactly once, whatever the browser does)
+  // h: onStart(), onText(text), onEnd({ text, errored, code, stopped, started, sid })  (onEnd fires exactly once per attempt, whatever the browser does)
+  // Every attempt is its own SESSION with a fresh recogniser, its own timers and its own transcript buffer. Events from any older
+  // recogniser instance (a late onend / onresult / onerror from the previous attempt) are ignored, so they can never reset this attempt.
+  // Returns { id, stop(), finishNow(), abort(), isEnded() }.
+  let sessionSeq = 0;
   function listen(h) {
     const Ctor = speechCtor();
-    let rec = null, latest = "", code = "", ended = false, started = false, userStopped = false;
-    let startTimer = null, silenceTimer = null, graceTimer = null;
-    const clearTimers = () => { clearTimeout(startTimer); clearTimeout(silenceTimer); clearTimeout(graceTimer); };
+    const sid = ++sessionSeq;
+    let rec = null, gen = 0, latest = "", code = "", ended = false, started = false, userStopped = false, retrying = false, retried = false;
+    let startTimer = null, silenceTimer = null, graceTimer = null, retryTimer = null;
+    const clearTimers = () => { clearTimeout(startTimer); clearTimeout(silenceTimer); clearTimeout(graceTimer); clearTimeout(retryTimer); };
     const finish = () => {
       if (ended) return;
       ended = true; clearTimers();
       if (!started && !code && !userStopped) code = "no-start";   // ended without ever starting: treat as failure, not "no speech"
-      logSpeech("end:" + (code || "ok") + (latest ? "" : ":empty"));
+      logSpeech(`end#${sid}:` + (code || "ok") + (latest ? "" : ":empty"));
       // stopped: true when Leah tapped stop herself. Whatever was heard (interim included) is always handed over.
-      h.onEnd({ text: latest, errored: !!code, code, stopped: userStopped, started });
+      h.onEnd({ text: latest, errored: !!code, code, stopped: userStopped, started, sid });
     };
     // The recogniser's end event. After a tap on stop with nothing heard yet, wait a moment for a late result before giving up.
     const onRecEnd = () => {
@@ -314,30 +319,62 @@
       silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } armGrace(); }, SILENCE_MS);
     };
     const armGrace = () => { clearTimeout(graceTimer); graceTimer = setTimeout(() => { try { rec.abort(); } catch { /* ignore */ } finish(); }, latest ? STOP_GRACE_MS : STOP_GRACE_EMPTY_MS); };
-    try {
-      rec = new Ctor();
-      rec.lang = "en-AU";
-      rec.interimResults = true;
-      rec.continuous = false;
-      rec.maxAlternatives = 1;
-      rec.onstart = () => markStarted("start");
-      rec.onaudiostart = () => markStarted("audiostart");
-      rec.onsoundstart = () => markStarted("soundstart");
-      rec.onspeechstart = () => markStarted("speechstart");
-      rec.onresult = (e) => {
-        if (ended) return;
+    // Creates a brand-new recogniser for this session and starts it. Throws if start() throws.
+    function begin() {
+      const g = ++gen;
+      retrying = false;
+      const r = new Ctor();
+      rec = r;
+      r.lang = "en-AU";
+      r.interimResults = true;
+      r.continuous = false;
+      r.maxAlternatives = 1;
+      const live = () => g === gen && !ended;   // false for events from an older instance, or after this session finished
+      r.onstart = () => { if (live()) markStarted("start"); };
+      r.onaudiostart = () => { if (live()) markStarted("audiostart"); };
+      r.onsoundstart = () => { if (live()) markStarted("soundstart"); };
+      r.onspeechstart = () => { if (live()) markStarted("speechstart"); };
+      r.onresult = (e) => {
+        if (!live()) return;
         let t = "";
         for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
-        latest = t.replace(/\s+/g, " ").trim();
+        t = t.replace(/\s+/g, " ").trim();
+        if (t) latest = t;                       // never let an empty replayed result wipe words already heard
         markStarted("result");
-        h.onText(latest);
+        if (latest) h.onText(latest);
       };
-      rec.onerror = (e) => { const c = (e && e.error) || "unknown"; logSpeech("error:" + c); if (c !== "aborted" && c !== "no-speech") code = code || c; else if (c === "no-speech") code = code || ""; };
-      rec.onend = onRecEnd;
-      logSpeech("start()");
-      rec.start();                                   // synchronous with the tap
+      r.onerror = (e) => {
+        if (!live()) return;
+        const c = (e && e.error) || "unknown"; logSpeech("error:" + c);
+        // iOS sometimes answers a quick second start() with "aborted" before anything began (the last recogniser was still letting go
+        // of the microphone): start once more, with a fresh recogniser, instead of giving up.
+        if (c === "aborted" && !started && !userStopped && !retried) {
+          retried = true; retrying = true; logSpeech("retry");
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (ended || userStopped || g !== gen) return;
+            try { begin(); } catch (err) { logSpeech("throw:" + (err && err.name)); code = code || "start-failed"; try { r.abort(); } catch { /* ignore */ } finish(); }
+          }, 700);
+          return;
+        }
+        if (c !== "aborted" && c !== "no-speech") code = code || c; else if (c === "no-speech") code = code || "";
+      };
+      r.onend = () => { if (!live() || retrying) return; onRecEnd(); };
+      logSpeech(`start()#${sid}`);
+      r.start();                                   // synchronous with the tap (the retry has no tap, but the page is already allowed)
+    }
+    const ctl = {
+      id: sid,
+      isEnded: () => ended,
+      stop() { if (ended || userStopped) return; userStopped = true; retrying = false; clearTimeout(startTimer); clearTimeout(retryTimer); try { rec.stop(); } catch { /* ignore */ } armGrace(); },
+      // A second tap while we are still waiting for the words: stop waiting, save whatever has been heard right now.
+      finishNow() { if (ended) return; userStopped = true; clearTimeout(retryTimer); try { rec.abort(); } catch { /* ignore */ } finish(); },
+      abort() { userStopped = true; ended = true; clearTimers(); try { rec.abort(); } catch { /* ignore */ } }
+    };
+    try {
+      begin();
       startTimer = setTimeout(() => {                // watchdog: never leave the button looking dead
-        if (started || ended) return;
+        if (started || ended || userStopped) return;
         logSpeech("watchdog");
         code = code || "no-start";
         try { rec.abort(); } catch { /* ignore */ }
@@ -346,13 +383,9 @@
     } catch (err) {
       logSpeech("throw:" + (err && err.name));
       code = "start-failed";
-      finish();
-      return { stop() {}, abort() {} };
+      finish();                                      // ends synchronously: callers must check ctl.isEnded() before keeping the handle
     }
-    return {
-      stop() { userStopped = true; clearTimeout(startTimer); try { rec.stop(); } catch { /* ignore */ } armGrace(); },
-      abort() { userStopped = true; ended = true; clearTimers(); try { rec.abort(); } catch { /* ignore */ } }
-    };
+    return ctl;
   }
 
   /* --- mic in the note sheet --- */
@@ -365,26 +398,33 @@
   function setMicStatus(msg) { micStatus.hidden = !msg; micStatus.textContent = msg || ""; }
   function stopMic(abort) {
     if (micCtl) { if (abort) micCtl.abort(); else micCtl.stop(); }
-    if (abort) { micCtl = null; setMicUi(false); }
+    if (abort) { micCtl = null; micStopping = false; setMicUi(false); }
   }
+  let micStopping = false;
   micBtn.addEventListener("click", () => {
-    if (micCtl) { micLabel.textContent = "Finishing up…"; stopMic(false); return; }
+    if (micCtl) {
+      if (micStopping) { micCtl.finishNow(); return; }          // second tap while it is still finishing: stop waiting, keep what was heard
+      micStopping = true; micLabel.textContent = "Finishing up…"; stopMic(false); return;
+    }
     if (!speechSupported()) { setMicStatus(UNSUPPORTED); noteInput.focus(); return; }
     setMicStatus("");
     const base = noteInput.value;
     const sep = base && !/\s$/.test(base) ? " " : "";
     setMicUi("starting");
-    micCtl = listen({
-      onStart: () => setMicUi("listening"),
+    micStopping = false;
+    const mic = listen({
+      onStart: () => { if (!micStopping) setMicUi("listening"); },
       onText: (text) => { noteInput.value = base + sep + text; },
-      onEnd: ({ text, errored, code, stopped }) => {
-        micCtl = null;
+      onEnd: ({ text, errored, code, stopped, sid }) => {
+        if (micCtl && micCtl.id !== sid) return;                // an older attempt finishing late must never reset this one
+        micCtl = null; micStopping = false;
         setMicUi(false);
         if (errored && !(stopped && text)) setMicStatus(speechMessage(code) + " You can also just type your note here.");   // heard words are already in the box: keep them
         else if (!text) setMicStatus(stopped ? NOTHING_HEARD : speechMessage("no-speech"));
         noteInput.focus({ preventScroll: true });
       }
     });
+    if (!mic.isEnded()) micCtl = mic;                           // a start() that failed straight away has already finished: don't keep a dead handle
   });
 
   /* --- one-tap "Speak a note" --- */
@@ -417,7 +457,7 @@
     saveModelFromEdit(model, id);
     showMonthOf(key);
     render();
-    showToast(`Added to ${calById(id).possessive}, ${shortDate(key)}: ${truncate(note, 60)}`, {
+    showToast(`Added to ${calById(id).possessive}, ${shortDate(key)}: ${truncate(note, 60)}` + (prev ? " (added under that day's earlier note)" : ""), {
       undo: () => {
         const m = loadModel(id);
         setNoteText(m, key, prev);
@@ -461,15 +501,19 @@
   }
 
   speakBtn.addEventListener("click", () => {
-    if (speakCtl) { if (!speakStopping) { speakStopping = true; setSpeakUi("stopping", speakHeard); speakCtl.stop(); } return; }
+    if (speakCtl) {
+      if (speakStopping) { speakCtl.finishNow(); return; }      // second tap while "Saving what I heard…": stop waiting, save what was heard now
+      speakStopping = true; setSpeakUi("stopping", speakHeard); speakCtl.stop(); return;
+    }
     speakStopping = false; speakHeard = "";
     hideToast();
     if (!speechSupported()) { openQuickEntry({ msg: UNSUPPORTED + " Type your note below, or tap the microphone key on the keyboard." }); return; }
     setSpeakUi("starting");
-    speakCtl = listen({
-      onStart: () => setSpeakUi("listening", ""),
+    const sp = listen({
+      onStart: () => { if (!speakStopping) setSpeakUi("listening", ""); },
       onText: (text) => { speakHeard = text; setSpeakUi(speakStopping ? "stopping" : "listening", text); },
-      onEnd: ({ text, errored, code, stopped }) => {
+      onEnd: ({ text, errored, code, stopped, sid }) => {
+        if (speakCtl && speakCtl.id !== sid) return;            // an older attempt finishing late must never reset this one
         speakCtl = null; speakStopping = false; speakHeard = "";
         setSpeakUi(false);
         // Leah tapped stop and something was heard (even interim only): save it, whatever the recogniser's end event said.
@@ -484,6 +528,7 @@
         if (!r.ok) showToast(r.error, { error: true, ms: 7000 });
       }
     });
+    if (!sp.isEnded()) speakCtl = sp;                           // a start() that failed straight away has already finished: don't keep a dead handle
   });
   typeBtn.addEventListener("click", () => {
     if (speakCtl) { const heard = speakHeard; speakCtl.abort(); speakCtl = null; speakStopping = false; speakHeard = ""; setSpeakUi(false); openQuickEntry({ msg: heard ? "Here's what I heard so far. Check it and tap Add note." : "", text: heard }); return; }   // keep any words already heard
