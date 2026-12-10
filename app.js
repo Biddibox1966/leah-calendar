@@ -270,12 +270,15 @@
     "language-not-supported": "This device can't do Australian English speech. The microphone key on your keyboard still works.",
     "default": "Speech didn't work this time. You can still type, or use the microphone key on your keyboard."
   };
+  const NOTHING_HEARD = "I didn't hear anything. Tap the mic, wait for “Listening…”, then speak, and tap again when you're done.";
   const UNSUPPORTED = "Voice isn't available in this browser. The microphone key on your keyboard still works.";
   // These mean "voice can't work right now": open the type-or-dictate box instead of just showing a message.
   const FALLBACK_CODES = ["no-start", "start-failed", "service-not-allowed", "not-allowed", "audio-capture", "language-not-supported", "network", "unsupported"];
   const START_WATCHDOG_MS = 3500;   // no sign the recogniser started -> give up and say so
   const SILENCE_MS = 15000;         // started but nothing heard for this long -> stop
   const STOP_GRACE_MS = 2500;       // asked to stop but no end event -> force the UI back to normal
+  const STOP_GRACE_EMPTY_MS = 4500; // ...but if nothing has been heard yet, wait longer: iPhones often deliver the words only AFTER stop
+  const LATE_RESULT_MS = 700;       // the recogniser ended with nothing heard after a stop: give a late result this long to arrive
   const speechCtor = () => window.SpeechRecognition || window.webkitSpeechRecognition;
   const speechSupported = () => !!speechCtor();
   const speechMessage = (code) => (SPEECH_ERRORS[code] || SPEECH_ERRORS.default) + (code && code !== "no-speech" && code !== "default" ? ` [${code}]` : "");
@@ -293,8 +296,15 @@
       if (ended) return;
       ended = true; clearTimers();
       if (!started && !code && !userStopped) code = "no-start";   // ended without ever starting: treat as failure, not "no speech"
-      logSpeech("end:" + (code || "ok"));
-      h.onEnd({ text: latest, errored: !!code, code, quiet: userStopped && !started });
+      logSpeech("end:" + (code || "ok") + (latest ? "" : ":empty"));
+      // stopped: true when Leah tapped stop herself. Whatever was heard (interim included) is always handed over.
+      h.onEnd({ text: latest, errored: !!code, code, stopped: userStopped, started });
+    };
+    // The recogniser's end event. After a tap on stop with nothing heard yet, wait a moment for a late result before giving up.
+    const onRecEnd = () => {
+      if (ended) return;
+      if (userStopped && !latest) { clearTimeout(graceTimer); graceTimer = setTimeout(finish, LATE_RESULT_MS); return; }
+      finish();
     };
     const markStarted = (why) => {
       logSpeech(why);
@@ -303,7 +313,7 @@
       clearTimeout(silenceTimer);
       silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } armGrace(); }, SILENCE_MS);
     };
-    const armGrace = () => { clearTimeout(graceTimer); graceTimer = setTimeout(() => { try { rec.abort(); } catch { /* ignore */ } finish(); }, STOP_GRACE_MS); };
+    const armGrace = () => { clearTimeout(graceTimer); graceTimer = setTimeout(() => { try { rec.abort(); } catch { /* ignore */ } finish(); }, latest ? STOP_GRACE_MS : STOP_GRACE_EMPTY_MS); };
     try {
       rec = new Ctor();
       rec.lang = "en-AU";
@@ -323,7 +333,7 @@
         h.onText(latest);
       };
       rec.onerror = (e) => { const c = (e && e.error) || "unknown"; logSpeech("error:" + c); if (c !== "aborted" && c !== "no-speech") code = code || c; else if (c === "no-speech") code = code || ""; };
-      rec.onend = finish;
+      rec.onend = onRecEnd;
       logSpeech("start()");
       rec.start();                                   // synchronous with the tap
       startTimer = setTimeout(() => {                // watchdog: never leave the button looking dead
@@ -340,7 +350,7 @@
       return { stop() {}, abort() {} };
     }
     return {
-      stop() { userStopped = true; try { rec.stop(); } catch { /* ignore */ } armGrace(); },
+      stop() { userStopped = true; clearTimeout(startTimer); try { rec.stop(); } catch { /* ignore */ } armGrace(); },
       abort() { userStopped = true; ended = true; clearTimers(); try { rec.abort(); } catch { /* ignore */ } }
     };
   }
@@ -358,7 +368,7 @@
     if (abort) { micCtl = null; setMicUi(false); }
   }
   micBtn.addEventListener("click", () => {
-    if (micCtl) { stopMic(false); return; }
+    if (micCtl) { micLabel.textContent = "Finishing up…"; stopMic(false); return; }
     if (!speechSupported()) { setMicStatus(UNSUPPORTED); noteInput.focus(); return; }
     setMicStatus("");
     const base = noteInput.value;
@@ -367,23 +377,24 @@
     micCtl = listen({
       onStart: () => setMicUi("listening"),
       onText: (text) => { noteInput.value = base + sep + text; },
-      onEnd: ({ text, errored, code, quiet }) => {
+      onEnd: ({ text, errored, code, stopped }) => {
         micCtl = null;
         setMicUi(false);
-        if (errored) setMicStatus(speechMessage(code) + " You can also just type your note here.");
-        else if (!text && !quiet) setMicStatus(speechMessage("no-speech"));
+        if (errored && !(stopped && text)) setMicStatus(speechMessage(code) + " You can also just type your note here.");   // heard words are already in the box: keep them
+        else if (!text) setMicStatus(stopped ? NOTHING_HEARD : speechMessage("no-speech"));
         noteInput.focus({ preventScroll: true });
       }
     });
   });
 
   /* --- one-tap "Speak a note" --- */
-  let speaking = false, speakCtl = null;
+  let speaking = false, speakCtl = null, speakStopping = false, speakHeard = "";
   function setSpeakUi(state, heard) { // false | "starting" | "listening"
     speaking = !!state;
     speakBtn.classList.toggle("listening", !!state);
-    speakLabel.textContent = state === "starting" ? "Starting…" : state ? "Listening… tap to stop" : "Speak a note";
+    speakLabel.textContent = state === "starting" ? "Starting…" : state === "stopping" ? "Saving what I heard…" : state ? "Listening… tap to stop" : "Speak a note";
     if (state === "starting") speakCaption.textContent = "Starting the microphone…";
+    else if (state === "stopping") speakCaption.textContent = heard ? `“${heard}”` : "Finishing up…";
     else if (state) speakCaption.textContent = heard ? `“${heard}”` : "Say something like “Friday, dentist at ten”";
     else updateSpeakCaption();
   }
@@ -450,22 +461,24 @@
   }
 
   speakBtn.addEventListener("click", () => {
-    if (speakCtl) { speakCtl.stop(); return; }
+    if (speakCtl) { if (!speakStopping) { speakStopping = true; setSpeakUi("stopping", speakHeard); speakCtl.stop(); } return; }
+    speakStopping = false; speakHeard = "";
     hideToast();
     if (!speechSupported()) { openQuickEntry({ msg: UNSUPPORTED + " Type your note below, or tap the microphone key on the keyboard." }); return; }
     setSpeakUi("starting");
     speakCtl = listen({
       onStart: () => setSpeakUi("listening", ""),
-      onText: (text) => setSpeakUi("listening", text),
-      onEnd: ({ text, errored, code, quiet }) => {
-        speakCtl = null;
+      onText: (text) => { speakHeard = text; setSpeakUi(speakStopping ? "stopping" : "listening", text); },
+      onEnd: ({ text, errored, code, stopped }) => {
+        speakCtl = null; speakStopping = false; speakHeard = "";
         setSpeakUi(false);
-        if (errored) {
-          if (FALLBACK_CODES.includes(code)) openQuickEntry({ msg: speechMessage(code), text });
+        // Leah tapped stop and something was heard (even interim only): save it, whatever the recogniser's end event said.
+        if (errored && !(stopped && text)) {
+          if (text || FALLBACK_CODES.includes(code)) openQuickEntry({ msg: speechMessage(code), text });   // never lose heard words: show them in the type box
           else showToast(speechMessage(code), { error: true, ms: 7000 });
           return;
         }
-        if (!text) { if (!quiet) showToast(SPEECH_ERRORS["no-speech"], { error: true }); return; }
+        if (!text) { showToast(stopped ? NOTHING_HEARD : SPEECH_ERRORS["no-speech"], { error: true, ms: 7000 }); return; }   // never fail silently
         if (cal === "all") { openQuickEntry({ text }); return; }   // the All view has no calendar of its own: show what was heard and ask whose it is
         const r = addSpokenNote(text);
         if (!r.ok) showToast(r.error, { error: true, ms: 7000 });
@@ -473,7 +486,7 @@
     });
   });
   typeBtn.addEventListener("click", () => {
-    if (speakCtl) { speakCtl.abort(); speakCtl = null; setSpeakUi(false); }
+    if (speakCtl) { const heard = speakHeard; speakCtl.abort(); speakCtl = null; speakStopping = false; speakHeard = ""; setSpeakUi(false); openQuickEntry({ msg: heard ? "Here's what I heard so far. Check it and tap Add note." : "", text: heard }); return; }   // keep any words already heard
     openQuickEntry({ msg: "" });
   });
   quickInput.addEventListener("input", updateQuickTarget);
@@ -1050,12 +1063,14 @@
   }
   function setCal(id) {
     if (!viewById(id) || id === cal) return;
-    if (speakCtl) { speakCtl.abort(); speakCtl = null; setSpeakUi(false); }   // never let a half-heard note land in the wrong calendar
+    const wasListening = !!speakCtl;
+    if (speakCtl) { speakCtl.abort(); speakCtl = null; speakStopping = false; speakHeard = ""; setSpeakUi(false); }   // never let a half-heard note land in the wrong calendar
     hideToast();
     cal = id;
     try { localStorage.setItem(CAL_KEY, id); } catch { /* private mode: it just won't be remembered */ }
     applyTheme();
     render();
+    if (wasListening) showToast("Stopped listening because you changed calendar. Nothing was saved. Tap Speak a note to try again.", { ms: 6000 });   // never silent
   }
   tabs.forEach((t, i) => {
     t.addEventListener("click", () => setCal(t.dataset.cal));
