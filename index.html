@@ -76,6 +76,60 @@
         <span id="micLabel">Tap to speak</span>
       </button>
       <p id="micStatus" class="mic-status" aria-live="polite" hidden></p>
+      <p id="modeBanner" class="mode-banner" hidden></p>
+      <div id="seriesBox" class="series-box" hidden>
+        <p class="series-lead">Repeating on this day</p>
+        <div id="seriesList" class="series-list"></div>
+      </div>
+      <div id="planBtns" class="plan-btns">
+        <button type="button" id="extendBtn" class="plan-btn" aria-expanded="false" aria-controls="extendPanel"><span class="pb-ico" aria-hidden="true">⇥</span><span id="extendLabel">Make it more days</span></button>
+        <button type="button" id="repeatBtn" class="plan-btn" aria-expanded="false" aria-controls="repeatPanel"><span class="pb-ico" aria-hidden="true">↻</span><span id="repeatLabel">Repeat</span></button>
+      </div>
+      <div id="extendPanel" class="plan-panel" hidden>
+        <p class="plan-q">How many days in total?</p>
+        <div id="extendChips" class="chips" role="group" aria-label="How many days in total">
+          <button type="button" class="chip-btn" data-days="1">Just this day</button>
+          <button type="button" class="chip-btn" data-days="2">2</button>
+          <button type="button" class="chip-btn" data-days="3">3</button>
+          <button type="button" class="chip-btn" data-days="4">4</button>
+          <button type="button" class="chip-btn" data-days="5">5</button>
+          <button type="button" class="chip-btn" data-days="6">6</button>
+          <button type="button" class="chip-btn" data-days="7">7</button>
+          <button type="button" class="chip-btn" data-days="other">Other</button>
+        </div>
+        <label id="extendOtherRow" class="plan-field" hidden><span>Number of days (2 to 31)</span>
+          <input id="extendOther" type="number" inputmode="numeric" min="2" max="31" step="1">
+        </label>
+        <p id="extendSummary" class="plan-summary" aria-live="polite"></p>
+      </div>
+      <div id="repeatPanel" class="plan-panel" hidden>
+        <p class="plan-q">How often?</p>
+        <div id="repeatChips" class="chips" role="group" aria-label="How often">
+          <button type="button" class="chip-btn" data-freq="none">Don't repeat</button>
+          <button type="button" class="chip-btn" data-freq="daily">Every day</button>
+          <button type="button" class="chip-btn" data-freq="weekly">Every week</button>
+          <button type="button" class="chip-btn" data-freq="fortnightly">Every fortnight</button>
+          <button type="button" class="chip-btn" data-freq="monthly">Every month</button>
+          <button type="button" class="chip-btn" data-freq="yearly">Every year</button>
+          <button type="button" class="chip-btn" data-freq="custom">Other…</button>
+        </div>
+        <div id="repeatCustomRow" class="plan-inline" hidden>
+          <span>Every</span>
+          <input id="repeatEvery" type="number" inputmode="numeric" min="1" max="365" step="1" value="2" aria-label="How many">
+          <select id="repeatUnit" aria-label="Days or weeks"><option value="days">days</option><option value="weeks">weeks</option></select>
+        </div>
+        <div id="repeatEndBox">
+          <p class="plan-q">Ends</p>
+          <div id="repeatEndChips" class="chips" role="group" aria-label="When it ends">
+            <button type="button" class="chip-btn" data-end="never">Never</button>
+            <button type="button" class="chip-btn" data-end="until">On a date</button>
+            <button type="button" class="chip-btn" data-end="count">After a number of times</button>
+          </div>
+          <label id="repeatUntilRow" class="plan-field" hidden><span>Last date</span><input id="repeatUntil" type="date"></label>
+          <div id="repeatCountRow" class="plan-inline" hidden><span>After</span><input id="repeatCount" type="number" inputmode="numeric" min="1" max="999" step="1" value="10" aria-label="How many times"><span>times</span></div>
+        </div>
+        <p id="repeatSummary" class="plan-summary" aria-live="polite"></p>
+      </div>
       <div id="copyRow" class="copy-row" role="group" aria-label="Copy to another calendar">
         <p id="copyHint" class="copy-hint" aria-live="polite">Highlight the words you want to copy, or copy the whole note.</p>
         <div class="copy-btns">
@@ -83,7 +137,13 @@
           <button type="button" id="copyBtnB" class="copy-btn" data-target="naomi"><span class="cb-what">Copy note</span> <span class="cb-to">to Naomi</span></button>
         </div>
       </div>
-      <div class="actions">
+      <div id="choicePanel" class="choice-panel" role="group" aria-labelledby="choiceMsg" hidden>
+        <p id="choiceMsg" class="choice-msg"></p>
+        <button type="button" id="choiceOne" class="btn primary"></button>
+        <button type="button" id="choiceAll" class="btn primary"></button>
+        <button type="button" id="choiceCancel" class="btn ghost">Cancel</button>
+      </div>
+      <div id="noteActions" class="actions">
         <button type="button" id="cancelBtn" class="btn ghost">Cancel</button>
         <button type="button" id="clearBtn" class="btn danger">Clear</button>
         <button type="button" id="saveBtn" class="btn primary">Save</button>

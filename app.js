@@ -114,20 +114,75 @@
   function saveModelFromEdit(model, id = cal) { writeModel(model, id); if (id === "leah") queueSync(); }
   const previewText = (t) => String(t || "").replace(/\s+/g, " ").trim();
 
+  /* ---------- multi-day notes (spans) and repeating notes (rules): each calendar has its own, in their own keys ---------- */
+  // Kept OUT of the notes model on purpose, so the notes format, sync, the add-note tool and older cached versions are untouched.
+  const extraKey = (kind, id) => `leahcal:v2:${kind}` + (id === "leah" ? "" : `:${id}`);
+  function loadMap(kind, id) {
+    if (!calById(id)) return {};
+    const r = L.cleanMap(readJson(extraKey(kind, id)), kind === "spans" ? L.cleanSpan : L.cleanRule);
+    return r.map || {};
+  }
+  function saveMap(kind, id, map) {
+    if (!calById(id)) return;
+    if (Object.keys(map).length) localStorage.setItem(extraKey(kind, id), JSON.stringify(map));
+    else localStorage.removeItem(extraKey(kind, id));
+  }
+  const loadSpans = (id = cal) => loadMap("spans", id);
+  const saveSpans = (id, m) => saveMap("spans", id, m);
+  const loadRepeats = (id = cal) => loadMap("repeats", id);
+  const saveRepeats = (id, m) => saveMap("repeats", id, m);
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  // the span this day belongs to (its note still holds the span's text), with its position
+  function spanOn(id, key, notes = loadNotes(id), spans = loadSpans(id)) {
+    for (const sid of Object.keys(spans)) {
+      const sp = spans[sid], i = L.spanIndex(sp, key);
+      if (i >= 0 && L.findBlock(notes[key] || "", sp.text) >= 0) return { sid, sp, i };
+    }
+    return null;
+  }
+  // drops span records that no longer link at least two days
+  function tidySpans(id) {
+    const spans = loadSpans(id), notes = loadNotes(id);
+    let changed = false;
+    Object.keys(spans).forEach((sid) => {
+      const sp = spans[sid];
+      let linked = 0;
+      for (let i = 0; i < sp.days; i++) if (L.findBlock(notes[L.addDays(sp.start, i)] || "", sp.text) >= 0) linked++;
+      if (linked < 2) { delete spans[sid]; changed = true; }
+    });
+    if (changed) saveSpans(id, spans);
+  }
+  // repeating notes showing on one day: [{ rid, rule, text, edited }]
+  function repeatsOn(id, key, rules = loadRepeats(id)) {
+    const out = [];
+    Object.keys(rules).forEach((rid) => { const o = L.occursOn(rules[rid], key); if (o) out.push({ rid, rule: rules[rid], text: o.text, edited: o.edited }); });
+    return out;
+  }
+  // every repeat instance in a date range, as { date: [texts] }
+  function repeatTextsBetween(id, from, to) {
+    const rules = loadRepeats(id), out = {};
+    Object.keys(rules).forEach((rid) => L.occurrencesBetween(rules[rid], from, to).forEach((o) => { (out[o.date] = out[o.date] || []).push(o.text); }));
+    return out;
+  }
+
   /* ---------- render ---------- */
   function render() {
     if (cal === "all") { renderAll(); return; }
     grid.classList.remove("all-view");
     const notes = loadNotes();
+    const spans = loadSpans();
     const today = now();
     monthTitle.textContent = formatMonth(viewYear, viewMonth);
     grid.setAttribute("aria-label", monthTitle.textContent);
     grid.innerHTML = "";
     const start = startOfGrid(viewYear, viewMonth);
+    const reps = repeatTextsBetween(cal, dateKey(start), dateKey(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 41)));
     for (let i = 0; i < 42; i++) {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = dateKey(d);
       const note = previewText(notes[key] || "");
+      const rtexts = reps[key] || [];
+      const inSpan = note ? spanOn(cal, key, notes, spans) : null;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "day";
@@ -136,23 +191,43 @@
       if (d.getMonth() !== viewMonth) btn.classList.add("other");
       if (isSameDay(d, today)) btn.classList.add("today");
       if (key === chosenKey) btn.classList.add("chosen");
-      if (note) btn.classList.add("has-note");
+      if (note || rtexts.length) btn.classList.add("has-note");
+      if (inSpan) {   // a multi-day note: a joined bar under the days, and "2/3" in the corner
+        const last = inSpan.sp.days - 1;
+        btn.classList.add("span", inSpan.i === 0 ? "span-start" : inSpan.i === last ? "span-end" : "span-mid");
+        const tag = document.createElement("span");
+        tag.className = "span-tag";
+        tag.textContent = `${inSpan.i + 1}/${inSpan.sp.days}`;
+        tag.setAttribute("aria-hidden", "true");
+        btn.appendChild(tag);
+      }
       const num = document.createElement("span");
       num.className = "num";
       num.textContent = String(d.getDate());
       btn.appendChild(num);
-      if (note) {
+      if (note || rtexts.length) {
         const dot = document.createElement("span");
         dot.className = "dot";
         dot.setAttribute("aria-hidden", "true");
         btn.appendChild(dot);
+      }
+      if (note) {
         const preview = document.createElement("span");
-        preview.className = "preview";
+        preview.className = "preview" + (rtexts.length ? " one" : "");
         preview.textContent = note;
         btn.appendChild(preview);
       }
+      rtexts.slice(0, note ? 1 : 2).forEach((t) => {   // repeating notes: one line each, with the repeat sign
+        const rp = document.createElement("span");
+        rp.className = "rp";
+        rp.textContent = "↻ " + previewText(t);
+        btn.appendChild(rp);
+      });
       const label = formatLongDate(d);
-      btn.setAttribute("aria-label", note ? `${label}, note: ${note}` : label);
+      const bits = [];
+      if (note) bits.push(`note: ${note}` + (inSpan ? ` (day ${inSpan.i + 1} of ${inSpan.sp.days})` : ""));
+      rtexts.forEach((t) => bits.push(`repeating: ${previewText(t)}`));
+      btn.setAttribute("aria-label", bits.length ? `${label}, ${bits.join("; ")}` : label);
       btn.addEventListener("click", () => openNoteSheet(key, btn));
       grid.appendChild(btn);
     }
@@ -161,7 +236,18 @@
 
   /* ---------- the All view: every note from all three calendars, colour-coded, shared lines shown once ---------- */
   const allNotes = () => { const o = {}; OWNER_IDS.forEach((id) => { o[id] = loadNotes(id); }); return o; };
-  const dayLines = (notes, key) => { const by = {}; OWNER_IDS.forEach((id) => { by[id] = notes[id][key] || ""; }); return L.mergeDayLines(by, OWNER_IDS); };
+  // repeating notes join the day's lines like any other line (so the same text in two calendars still shows once), marked with ↻
+  let allReps = {};               // { calId: { date: [texts] } } for the dates on screen
+  function loadAllReps(from, to) { allReps = {}; OWNER_IDS.forEach((id) => { allReps[id] = repeatTextsBetween(id, from, to); }); }
+  const dayLines = (notes, key) => {
+    const by = {}, rset = {};
+    OWNER_IDS.forEach((id) => {
+      const r = (allReps[id] && allReps[id][key]) || [];
+      by[id] = [notes[id][key] || ""].concat(r).filter(Boolean).join("\n");
+      rset[id] = new Set(r.flatMap((t) => L.noteLines(t)).map(L.normLine));
+    });
+    return L.mergeDayLines(by, OWNER_IDS).map((line) => Object.assign(line, { repeat: line.owners.some((o) => rset[o].has(L.normLine(line.text))) }));
+  };
   const lineOwner = (line) => (line.owners.length === 1 ? line.owners[0] : "shared");
   const ownerNames = (ids) => ids.map((id) => calById(id).name).join(", ");
   const dot = (who) => { const d = document.createElement("span"); d.className = "od"; d.dataset.who = who; return d; };
@@ -174,6 +260,7 @@
     grid.setAttribute("aria-label", monthTitle.textContent);
     grid.innerHTML = "";
     const start = startOfGrid(viewYear, viewMonth);
+    loadAllReps(dateKey(start), dateKey(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 41)));
     for (let i = 0; i < 42; i++) {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = dateKey(d);
@@ -201,7 +288,7 @@
         line.owners.forEach((who) => dots.appendChild(dot(who)));
         const text = document.createElement("span");
         text.className = "al-text";
-        text.textContent = line.text;
+        text.textContent = (line.repeat ? "↻ " : "") + line.text;
         al.append(dots, text);
         btn.appendChild(al);
       });
@@ -212,7 +299,7 @@
         btn.appendChild(more);
       }
       const label = formatLongDate(d);
-      btn.setAttribute("aria-label", lines.length ? `${label}, ${lines.map((l) => `${l.text} (${ownerNames(l.owners)})`).join("; ")}` : label);
+      btn.setAttribute("aria-label", lines.length ? `${label}, ${lines.map((l) => `${l.repeat ? "repeating: " : ""}${l.text} (${ownerNames(l.owners)})`).join("; ")}` : label);
       btn.addEventListener("click", () => (cal === "all" ? openAllSheet(key, btn) : openNoteSheet(key, btn)));
       grid.appendChild(btn);
     }
@@ -549,6 +636,7 @@
   }
   function closeOverlay() {
     stopMic(true);
+    if (typeof hideChoice === "function" && choiceResolve) hideChoice(null);
     stopSelTracking();
     overlay.hidden = true;
     document.body.classList.remove("sheet-open");
@@ -578,28 +666,374 @@
     setMicUi(false);
     if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
     else { micBtn.hidden = true; setMicStatus(UNSUPPORTED); }
+    setNoteMode();
     updateSpeakCaption();
     showSheet("note");
     noteInput.focus();
     noteInput.setSelectionRange(noteInput.value.length, noteInput.value.length);
     startSelTracking();
   }
-  function saveSelected() {
+
+  /* ---------- the note sheet's two extras: "Make it more days" and "Repeat" ---------- */
+  const modeBanner = $("modeBanner"), seriesBox = $("seriesBox"), seriesList = $("seriesList");
+  const planBtns = $("planBtns"), extendBtn = $("extendBtn"), extendLabel = $("extendLabel"), repeatBtn = $("repeatBtn"), repeatLabel = $("repeatLabel");
+  const extendPanel = $("extendPanel"), extendChips = $("extendChips"), extendOtherRow = $("extendOtherRow"), extendOther = $("extendOther"), extendSummary = $("extendSummary");
+  const repeatPanel = $("repeatPanel"), repeatChips = $("repeatChips"), repeatCustomRow = $("repeatCustomRow"), repeatEvery = $("repeatEvery"), repeatUnit = $("repeatUnit");
+  const repeatEndBox = $("repeatEndBox"), repeatEndChips = $("repeatEndChips"), repeatUntilRow = $("repeatUntilRow"), repeatUntil = $("repeatUntil");
+  const repeatCountRow = $("repeatCountRow"), repeatCount = $("repeatCount"), repeatSummary = $("repeatSummary");
+  const choicePanel = $("choicePanel"), choiceMsg = $("choiceMsg"), choiceOne = $("choiceOne"), choiceAll = $("choiceAll"), choiceCancel = $("choiceCancel"), noteActions = $("noteActions");
+  let sheetMode = "note";       // 'note' = the day's own note | 'instance' = one day of a repeating note
+  let sheetInst = null;         // { rid } while editing a repeating note
+  let sheetSpan = null;         // { sid, sp, i } when the day's note is part of a multi-day note
+  let plan = null, planOrig = null, extendOtherOn = false;
+  const defaultPlan = () => ({ days: 1, freq: "none", every: 2, unit: "days", endType: "never", until: "", count: 10 });
+  function planFromRule(r) {
+    const p = defaultPlan();
+    if (r.freq === "days" || r.freq === "weeks") { p.freq = "custom"; p.unit = r.freq; p.every = r.every || 1; } else p.freq = r.freq;
+    const e = r.end || {};
+    p.endType = e.type === "until" || e.type === "count" ? e.type : "never";
+    if (e.type === "until") p.until = e.until;
+    if (e.type === "count") p.count = e.count;
+    return p;
+  }
+  const clampInt = (v, lo, hi) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : null; };
+  // The rule the repeat choices describe, or { error } when a choice is not usable yet.
+  function ruleFromPlan(start, text) {
+    if (plan.freq === "none") return null;
+    const r = { start, text, freq: plan.freq, end: { type: "never" }, exc: {} };
+    if (plan.freq === "custom") {
+      const n = clampInt(plan.every, 1, 365);
+      if (!n || Number(plan.every) !== n) return { error: "Choose how many days or weeks apart (1 to 365)." };
+      r.freq = plan.unit === "weeks" ? "weeks" : "days"; r.every = n;
+    }
+    if (plan.endType === "until") {
+      if (!L.DATE_KEY.test(plan.until || "")) return { error: "Choose the last date for this repeating note." };
+      if (plan.until < start) return { error: "The last date can't be before the first one." };
+      r.end = { type: "until", until: plan.until };
+    } else if (plan.endType === "count") {
+      const n = clampInt(plan.count, 1, 999);
+      if (!n || Number(plan.count) !== n) return { error: "Choose how many times (1 to 999)." };
+      r.end = { type: "count", count: n };
+    }
+    return r;
+  }
+  const samePlan = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const repeatOn = () => plan && plan.freq !== "none";
+  const hide = (el, h) => { el.hidden = !!h; };
+  function setNoteMode() {
+    sheetMode = "note"; sheetInst = null;
+    const notes = loadNotes(sheetCal);
+    sheetSpan = notes[selectedKey] ? spanOn(sheetCal, selectedKey, notes) : null;
+    plan = defaultPlan();
+    if (sheetSpan) plan.days = sheetSpan.sp.days;
+    planOrig = Object.assign({}, plan);
+    extendOtherOn = plan.days > 7;
+    clearBtn.textContent = "Clear";
+    if (sheetSpan) {
+      const end = L.addDays(sheetSpan.sp.start, sheetSpan.sp.days - 1);
+      modeBanner.textContent = `Day ${sheetSpan.i + 1} of ${sheetSpan.sp.days}: ${shortDate(sheetSpan.sp.start)} to ${shortDate(end)}`;
+      modeBanner.className = "mode-banner span-banner";
+    }
+    hide(modeBanner, !sheetSpan);
+    buildSeriesList();
+    hide(extendBtn, false);
+    closePlanPanels();
+    hideChoice();
+    refreshPlanUi();
+  }
+  function buildSeriesList() {
+    const list = repeatsOn(sheetCal, selectedKey);
+    seriesList.innerHTML = "";
+    list.forEach(({ rid, rule, text, edited }) => {
+      const row = document.createElement("div");
+      row.className = "series-row";
+      const t = document.createElement("div");
+      t.className = "series-text";
+      const main = document.createElement("strong"); main.textContent = "↻ " + previewText(text);
+      const how = document.createElement("span"); how.textContent = L.describeRule(rule) + (edited ? " (changed on this day)" : "");
+      t.append(main, how);
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "series-edit"; b.textContent = "Change"; b.dataset.rid = rid;
+      b.setAttribute("aria-label", `Change the repeating note: ${previewText(text)}`);
+      b.addEventListener("click", () => enterInstanceMode(rid));
+      row.append(t, b);
+      seriesList.appendChild(row);
+    });
+    hide(seriesBox, !list.length);
+  }
+  function enterInstanceMode(rid) {
+    const rule = loadRepeats(sheetCal)[rid];
+    const o = rule && L.occursOn(rule, selectedKey);
+    if (!o) return;
+    sheetMode = "instance"; sheetInst = { rid }; sheetSpan = null;
+    noteInput.value = o.text;
+    plan = planFromRule(rule); planOrig = Object.assign({}, plan);
+    modeBanner.textContent = `↻ Repeating note. ${L.describeRule(rule)}${o.edited ? ". This day was changed on its own." : "."}`;
+    modeBanner.className = "mode-banner rp-banner";
+    hide(modeBanner, false);
+    hide(seriesBox, true);
+    hide(extendBtn, true);
+    clearBtn.textContent = "Delete";
+    closePlanPanels(); hideChoice(); refreshPlanUi();
+    noteInput.focus(); noteInput.setSelectionRange(noteInput.value.length, noteInput.value.length);
+    selTrack = readSelection(); refreshCopyUi();
+  }
+  function closePlanPanels() {
+    hide(extendPanel, true); hide(repeatPanel, true);
+    extendBtn.setAttribute("aria-expanded", "false"); repeatBtn.setAttribute("aria-expanded", "false");
+  }
+  function togglePanel(which) {
+    const panel = which === "extend" ? extendPanel : repeatPanel, btn = which === "extend" ? extendBtn : repeatBtn;
+    const open = panel.hidden;
+    closePlanPanels();
+    if (open) { panel.hidden = false; btn.setAttribute("aria-expanded", "true"); refreshPlanUi(); panel.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+  }
+  extendBtn.addEventListener("click", () => togglePanel("extend"));
+  repeatBtn.addEventListener("click", () => togglePanel("repeat"));
+  const press = (wrap, attr, val) => wrap.querySelectorAll(".chip-btn").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[attr] === String(val))));
+  function refreshPlanUi() {
+    if (!plan) return;
+    const start = selectedKey;
+    // extend
+    press(extendChips, "days", extendOtherOn ? "other" : plan.days);
+    hide(extendOtherRow, !extendOtherOn);
+    if (extendOtherOn && document.activeElement !== extendOther) extendOther.value = plan.days > 1 ? String(plan.days) : "";
+    const extendBlocked = repeatOn() || sheetMode === "instance";
+    extendBtn.disabled = extendBlocked && !(plan.days > 1);
+    if (plan.days > 1) {
+      extendLabel.textContent = `${plan.days} days`;
+      extendSummary.textContent = `${shortDate(start)} to ${shortDate(L.addDays(start, plan.days - 1))}, ${plan.days} days. If a later day already has a note, it is kept and this goes underneath.`;
+    } else {
+      extendLabel.textContent = "Make it more days";
+      extendSummary.textContent = extendOtherOn ? "Type how many days in total, from 2 to 31." : "Just this day.";
+    }
+    if (sheetSpan && sheetSpan.i > 0) extendSummary.textContent += ` Counted from the first day, ${shortDate(sheetSpan.sp.start)}.`;
+    // repeat
+    press(repeatChips, "freq", plan.freq);
+    hide(repeatCustomRow, plan.freq !== "custom");
+    if (document.activeElement !== repeatEvery) repeatEvery.value = String(plan.every);
+    repeatUnit.value = plan.unit;
+    hide(repeatEndBox, !repeatOn());
+    press(repeatEndChips, "end", plan.endType);
+    hide(repeatUntilRow, plan.endType !== "until");
+    hide(repeatCountRow, plan.endType !== "count");
+    if (document.activeElement !== repeatUntil) repeatUntil.value = plan.until || "";
+    repeatUntil.min = sheetMode === "instance" ? (loadRepeats(sheetCal)[sheetInst.rid] || {}).start || start : start;
+    if (document.activeElement !== repeatCount) repeatCount.value = String(plan.count);
+    const ruleStart = sheetMode === "instance" ? ((loadRepeats(sheetCal)[sheetInst.rid] || {}).start || start) : start;
+    repeatBtn.disabled = sheetMode === "note" && (plan.days > 1 || !!sheetSpan) && !repeatOn();
+    if (!repeatOn()) {
+      repeatLabel.textContent = "Repeat";
+      repeatSummary.textContent = repeatBtn.disabled ? "A note that runs over several days can't also repeat." : "This note happens once.";
+    } else {
+      const r = ruleFromPlan(ruleStart, "x");
+      if (r && r.error) { repeatSummary.textContent = r.error; repeatLabel.textContent = "Repeat"; }
+      else {
+        const shortHow = { daily: "Every day", weekly: "Every week", fortnightly: "Every fortnight", monthly: "Every month", yearly: "Every year" }[plan.freq] || `Every ${r.every} ${r.freq === "weeks" ? (r.every === 1 ? "week" : "weeks") : (r.every === 1 ? "day" : "days")}`;
+        repeatLabel.textContent = shortHow;
+        const next = L.occurrencesBetween(r, ruleStart, L.addDays(ruleStart, 3700)).slice(0, 3).map((o) => shortDate(o.date));
+        repeatSummary.textContent = `${L.describeRule(r)}. Starts ${next.join(", ")}${next.length === 3 ? "…" : "."}`;
+      }
+    }
+    extendBtn.classList.toggle("on", plan.days > 1);
+    repeatBtn.classList.toggle("on", repeatOn());
+  }
+  extendChips.querySelectorAll(".chip-btn").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.days === "other") { extendOtherOn = true; refreshPlanUi(); extendOther.focus(); return; }
+    extendOtherOn = false; plan.days = Number(b.dataset.days);
+    if (plan.days > 1) plan.freq = "none";
+    refreshPlanUi();
+  }));
+  extendOther.addEventListener("input", () => { const n = clampInt(extendOther.value, 1, L.MAX_SPAN_DAYS); plan.days = n && n >= 2 && Number(extendOther.value) === n ? n : 1; if (plan.days > 1) plan.freq = "none"; refreshPlanUi(); });
+  repeatChips.querySelectorAll(".chip-btn").forEach((b) => b.addEventListener("click", () => { plan.freq = b.dataset.freq; if (repeatOn()) { plan.days = 1; extendOtherOn = false; } refreshPlanUi(); }));
+  repeatEvery.addEventListener("input", () => { plan.every = repeatEvery.value === "" ? "" : Number(repeatEvery.value); refreshPlanUi(); });
+  repeatUnit.addEventListener("change", () => { plan.unit = repeatUnit.value; refreshPlanUi(); });
+  repeatEndChips.querySelectorAll(".chip-btn").forEach((b) => b.addEventListener("click", () => {
+    plan.endType = b.dataset.end;
+    if (plan.endType === "until" && !plan.until) plan.until = L.addDays(selectedKey, 30);
+    refreshPlanUi();
+  }));
+  repeatUntil.addEventListener("input", () => { plan.until = repeatUntil.value; refreshPlanUi(); });
+  repeatUntil.addEventListener("change", () => { plan.until = repeatUntil.value; refreshPlanUi(); });
+  repeatCount.addEventListener("input", () => { plan.count = repeatCount.value === "" ? "" : Number(repeatCount.value); refreshPlanUi(); });
+
+  // "Just this day, or all 3 days?": shown inside the sheet in place of Cancel / Clear / Save. Resolves 'one' | 'all' | null.
+  let choiceResolve = null;
+  function askChoice(msg, oneLabel, allLabel) {
+    hideChoice();
+    choiceMsg.textContent = msg; choiceOne.textContent = oneLabel; choiceAll.textContent = allLabel;
+    choicePanel.hidden = false; noteActions.hidden = true;
+    choicePanel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    choiceOne.focus({ preventScroll: true });
+    return new Promise((res) => { choiceResolve = res; });
+  }
+  function hideChoice(answer = null) {
+    choicePanel.hidden = true; noteActions.hidden = false;
+    const r = choiceResolve; choiceResolve = null;
+    if (r) r(answer);
+  }
+  choiceOne.addEventListener("click", () => hideChoice("one"));
+  choiceAll.addEventListener("click", () => hideChoice("all"));
+  choiceCancel.addEventListener("click", () => hideChoice(null));
+  const sheetMsg = (m) => showToast(m, { top: true, error: true, ms: 7000 });
+  function finishSheet(key, msg) {
+    render(); closeOverlay();
+    if (msg) showToast(msg);
+    const again = document.querySelector(`.day[data-date="${key}"]`);
+    if (again && overlay.hidden) again.focus();
+  }
+
+  // Writes text onto `days` days from start (day 1 gets exactly `firstText`); later days keep any note they have, the text goes underneath.
+  function writeSpanDays(model, start, fromIndex, days, block) {
+    for (let i = fromIndex; i < days; i++) {
+      const k = L.addDays(start, i), prev = model[k] && !model[k].deleted ? model[k].text : "";
+      const r = L.appendSnippet(prev, block);
+      if (r.added) setNoteText(model, k, r.text);
+    }
+  }
+  function removeSpanDays(model, sp, fromIndex, toIndex, block = sp.text) {
+    for (let i = fromIndex; i < toIndex; i++) {
+      const k = L.addDays(sp.start, i), prev = model[k] && !model[k].deleted ? model[k].text : "";
+      if (prev && L.findBlock(prev, block) >= 0) setNoteText(model, k, L.removeBlock(prev, block));
+    }
+  }
+
+  async function saveSelected() {
     if (!selectedKey) return;
-    const model = loadModel(sheetCal);
-    setNoteText(model, selectedKey, noteInput.value);
-    saveModelFromEdit(model, sheetCal);
-    const key = selectedKey;
+    const key = selectedKey, id = sheetCal, text = noteInput.value.trim();
+    if (sheetMode === "instance") return saveInstance(key, id, text);
+    const model = loadModel(id);
+    const stored = model[key] && !model[key].deleted ? model[key].text : "";
+    // 1. turning this note into a repeating note: the whole note becomes the series, starting on this day
+    if (repeatOn()) {
+      if (!text) { sheetMsg("Type the note first, then choose how it repeats."); return; }
+      const r = ruleFromPlan(key, text);
+      if (r.error) { sheetMsg(r.error); return; }
+      if (text.length > 280) { sheetMsg("This note is too long to repeat (280 characters at most)."); return; }   // the series keeps the words exactly
+      r.updated = stamp();
+      const rules = loadRepeats(id); rules[newId()] = r; saveRepeats(id, rules);
+      if (stored) { setNoteText(model, key, ""); saveModelFromEdit(model, id); }   // the whole note is now the series: it shows on this day as the first of it
+      return finishSheet(key, `Repeating note added to ${calById(id).possessive}: ${L.describeRule(r)}.`);
+    }
+    // 2. this day is part of a multi-day note
+    if (sheetSpan) {
+      const { sid, sp } = sheetSpan, spans = loadSpans(id);
+      const textChanged = text !== stored.trim(), daysChanged = plan.days !== sp.days;
+      let block = sp.text, msg = ""
+      if (textChanged) {
+        if (!text) return clearSelected();
+        const ans = await askChoice(`Change just this day, or all ${sp.days} days?`, "Just this day", `All ${sp.days} days`);
+        if (!ans) return;
+        if (ans === "one") {
+          setNoteText(model, key, text)
+        } else {
+          // the day's other lines (notes that were already there) stay; the rest of what is in the box is the new multi-day text
+          const extras = L.noteLines(L.removeBlock(stored, sp.text));
+          const mine = L.noteLines(text);
+          extras.forEach((x) => { const at = mine.findIndex((m) => L.normLine(m) === L.normLine(x)); if (at >= 0) mine.splice(at, 1); });
+          const nb = mine.join("\n");
+          if (!nb) { removeSpanDays(model, sp, 0, sp.days); delete spans[sid]; saveSpans(id, spans); setNoteText(model, key, text); saveModelFromEdit(model, id); return finishSheet(key, `That note was taken off all ${sp.days} days.`); }
+          for (let i = 0; i < sp.days; i++) {
+            const k = L.addDays(sp.start, i); if (k === key) continue;
+            const prev = model[k] && !model[k].deleted ? model[k].text : "";
+            if (prev && L.findBlock(prev, sp.text) >= 0) setNoteText(model, k, L.replaceBlock(prev, sp.text, nb));
+          }
+          setNoteText(model, key, text);
+          block = nb; sp.text = nb; sp.updated = stamp(); spans[sid] = sp;
+          msg = `Changed on all ${sp.days} days.`;
+        }
+      }
+      if (daysChanged) {
+        if (plan.days < sp.days) removeSpanDays(model, sp, plan.days, sp.days, block);
+        else writeSpanDays(model, sp.start, sp.days, plan.days, block);
+        if (plan.days < 2) delete spans[sid];
+        else { sp.days = plan.days; sp.updated = stamp(); spans[sid] = sp; }
+        msg = plan.days < 2 ? "It's now just one day." : `It now runs for ${plan.days} days, ${shortDate(sp.start)} to ${shortDate(L.addDays(sp.start, plan.days - 1))}.`;
+      }
+      saveModelFromEdit(model, id); saveSpans(id, spans); tidySpans(id);
+      return finishSheet(key, msg);
+    }
+    // 3. "Make it more days" on an ordinary note
+    if (plan.days > 1) {
+      if (!text) { sheetMsg("Type the note first, then choose how many days."); return; }
+      setNoteText(model, key, text);
+      writeSpanDays(model, key, 1, plan.days, text);
+      saveModelFromEdit(model, id);
+      const spans = loadSpans(id);
+      spans[newId()] = { start: key, days: plan.days, text: L.noteLines(text).join("\n"), updated: stamp() };
+      saveSpans(id, spans);
+      return finishSheet(key, `Added to ${plan.days} days, ${shortDate(key)} to ${shortDate(L.addDays(key, plan.days - 1))}.`);
+    }
+    // 4. an ordinary note, exactly as before
+    setNoteText(model, key, noteInput.value);
+    saveModelFromEdit(model, id);
+    if (sheetSpan === null) tidySpans(id);
     render(); closeOverlay();
     const again = document.querySelector(`.day[data-date="${key}"]`);
     if (again && overlay.hidden) again.focus();
   }
-  function clearSelected() {
+
+  async function saveInstance(key, id, text) {
+    const rules = loadRepeats(id), rid = sheetInst.rid, rule = rules[rid];
+    if (!rule) { closeOverlay(); return; }
+    if (!repeatOn()) {          // "Don't repeat" chosen while changing a repeating note: keep just this day as an ordinary note
+      const ans = await askChoice("Stop repeating? This day keeps the note, the other days lose it.", "Stop repeating", "Keep repeating");
+      if (ans !== "one") { if (ans === "all") { plan = Object.assign({}, planOrig); refreshPlanUi(); } return; }
+      delete rules[rid]; saveRepeats(id, rules);
+      if (text) { const m = loadModel(id); const prev = m[key] && !m[key].deleted ? m[key].text : ""; const r = L.appendSnippet(prev, text); if (r.added) { setNoteText(m, key, r.text); saveModelFromEdit(m, id); } }
+      return finishSheet(key, "It no longer repeats.");
+    }
+    if (!text) return clearSelected();
+    const o = L.occursOn(rule, key);
+    const textChanged = !o || text !== o.text.trim(), planChanged = !samePlan(plan, planOrig);
+    if (planChanged) {         // how often / when it ends belongs to the whole series
+      const r = ruleFromPlan(rule.start, rule.text);
+      if (r.error) { sheetMsg(r.error); return; }
+      let ans = "all";
+      if (textChanged) { ans = await askChoice("Change the words on just this one, or the whole series?", "Just this one", "Whole series"); if (!ans) return; }
+      r.exc = rule.exc || {};
+      if (textChanged) { if (ans === "all") { r.text = text; delete r.exc[key]; } else r.exc[key] = { text }; }
+      r.updated = stamp(); rules[rid] = r; saveRepeats(id, rules);
+      return finishSheet(key, `Repeating note changed: ${L.describeRule(r)}.`);
+    }
+    if (!textChanged) { closeOverlay(); return; }
+    const ans = await askChoice("Change just this one, or the whole series?", "Just this one", "Whole series");
+    if (!ans) return;
+    rule.exc = rule.exc || {};
+    if (ans === "one") rule.exc[key] = { text };
+    else { rule.text = text; delete rule.exc[key]; }
+    rule.updated = stamp(); rules[rid] = rule; saveRepeats(id, rules);
+    finishSheet(key, ans === "one" ? `Changed on ${shortDate(key)} only.` : "Changed on every day it repeats.");
+  }
+
+  async function clearSelected() {
     if (!selectedKey) return;
-    const model = loadModel(sheetCal);
-    setNoteText(model, selectedKey, "");
-    saveModelFromEdit(model, sheetCal);
-    const key = selectedKey;
+    const key = selectedKey, id = sheetCal;
+    if (sheetMode === "instance") {
+      const rules = loadRepeats(id), rid = sheetInst.rid, rule = rules[rid];
+      if (!rule) { closeOverlay(); return; }
+      const ans = await askChoice("Delete just this one, or the whole series?", "Just this one", "Whole series");
+      if (!ans) return;
+      if (ans === "one") { rule.exc = rule.exc || {}; rule.exc[key] = { skip: true }; rule.updated = stamp(); rules[rid] = rule; }
+      else delete rules[rid];
+      saveRepeats(id, rules);
+      return finishSheet(key, ans === "one" ? `Deleted on ${shortDate(key)} only.` : "The repeating note was deleted.");
+    }
+    const model = loadModel(id);
+    if (sheetSpan) {
+      const { sid, sp } = sheetSpan;
+      const ans = await askChoice(`Clear just this day, or all ${sp.days} days?`, "Just this day", `All ${sp.days} days`);
+      if (!ans) return;
+      if (ans === "all") {
+        removeSpanDays(model, sp, 0, sp.days);
+        setNoteText(model, key, "");
+        const spans = loadSpans(id); delete spans[sid]; saveSpans(id, spans);
+      } else setNoteText(model, key, "");
+      saveModelFromEdit(model, id); tidySpans(id);
+      return finishSheet(key, ans === "all" ? `Cleared from all ${sp.days} days.` : "");
+    }
+    setNoteText(model, key, "");
+    saveModelFromEdit(model, id);
     render(); closeOverlay();
     const again = document.querySelector(`.day[data-date="${key}"]`);
     if (again && overlay.hidden) again.focus();
@@ -691,7 +1125,7 @@
     if (!snippet) { refreshCopyUi(); return; }
     // 1. save what is in the box first, so nothing typed is lost
     const sModel = loadModel(src), stored = sModel[key] && !sModel[key].deleted ? sModel[key].text : "";
-    if (noteInput.value.trim() !== stored.trim()) {
+    if (sheetMode === "note" && !sheetSpan && noteInput.value.trim() !== stored.trim()) {   // (a repeating or multi-day note is saved with Save, not here)
       setNoteText(sModel, key, noteInput.value);
       saveModelFromEdit(sModel, src);
     }
@@ -762,6 +1196,7 @@
 
   function buildAllList(key) {
     const notes = allNotes();
+    loadAllReps(key, key);
     allLines = dayLines(notes, key);
     allSel = null; allSnap = null;
     allList.innerHTML = "";
@@ -782,6 +1217,7 @@
       const text = document.createElement("p");
       text.className = "all-text";
       text.textContent = line.text;
+      if (line.repeat) { const rc = document.createElement("span"); rc.className = "chip rp-chip"; rc.textContent = "↻ Repeats"; owners.appendChild(rc); }
       row.append(owners, text);
       const missing = CALS.filter((c) => !line.owners.includes(c.id));   // only people who don't already have this line
       if (missing.length) {
@@ -884,14 +1320,14 @@
     showSheet("backup");
     exportBtn.focus();
   }
-  function buildBackup() { // format 3: all three calendars, each with its own notes
+  function buildBackup() { // format 4: all three calendars, each with its notes, multi-day links (spans) and repeating notes
     const calendars = {};
     CALS.forEach((c) => {
       const model = loadModel(c.id), notes = {};
       Object.keys(L.liveNotes(model)).forEach((k) => { notes[k] = { text: model[k].text, updated: model[k].updated }; });
-      calendars[c.id] = { name: c.name, notes };
+      calendars[c.id] = { name: c.name, notes, spans: loadSpans(c.id), repeats: loadRepeats(c.id) };
     });
-    return { app: L.APP_NAME, format: 3, exported: dateKey(now()), updated: nowIso(), calendars };
+    return { app: L.APP_NAME, format: 4, exported: dateKey(now()), updated: nowIso(), calendars };
   }
   const backupFilename = () => `leahs-calendar-backup-${dateKey(now())}.json`;
   function downloadBackupFile(file) {
@@ -915,22 +1351,26 @@
     Object.keys(parsedNotes).forEach((k) => { if (!parsedNotes[k].deleted) notes[k] = parsedNotes[k].text.trim(); });
     return notes;
   }
-  // Accepts format 3 (all calendars), format 2 and the old format 1 (those two belong to Leah's calendar).
+  // Accepts format 4 (all calendars + multi-day + repeating notes), format 3 (all calendars), format 2 and the old format 1
+  // (those two belong to Leah's calendar).
   function parseBackup(text) {
     let data;
     try { data = JSON.parse(text); } catch { return { error: BACKUP_ERROR }; }
     if (data && typeof data === "object" && !Array.isArray(data) && data.calendars !== undefined) {
       const cs = data.calendars;
       if (!cs || typeof cs !== "object" || Array.isArray(cs)) return { error: BACKUP_ERROR };
-      const byCal = {};
+      const byCal = {}, extras = {};
       for (const id of Object.keys(cs)) {
         if (!calById(id)) continue;                              // ignore calendars this app doesn't know
         const parsed = L.parseDoc(cs[id], nowIso());
         if (parsed.error) return { error: BACKUP_ERROR };
         byCal[id] = liveTextMap(parsed.notes);
+        const sp = L.cleanMap(cs[id].spans, L.cleanSpan), rp = L.cleanMap(cs[id].repeats, L.cleanRule);
+        if (sp.error || rp.error) return { error: BACKUP_ERROR };
+        extras[id] = { spans: sp.map, repeats: rp.map };
       }
       if (!Object.keys(byCal).length) return { error: BACKUP_ERROR };
-      return { byCal, legacy: false };
+      return { byCal, extras, legacy: false };
     }
     const parsed = L.parseDoc(data, nowIso());
     if (parsed.error) return { error: BACKUP_ERROR };
@@ -948,6 +1388,8 @@
     const total = counts.reduce((t, x) => t + x.n, 0);
     backupStatus.hidden = false; backupStatus.classList.remove("error");
     let msg = total === 1 ? "This backup has 1 note." : `This backup has ${total} notes.`;
+    const reps = importCals().reduce((t, c) => t + Object.keys(((imp.extras || {})[c.id] || {}).repeats || {}).length, 0);
+    if (reps) msg += reps === 1 ? " It also has 1 repeating note." : ` It also has ${reps} repeating notes.`;
     if (imp.legacy) msg += " It is an older backup, so it goes into Leah's calendar.";
     else msg += " " + counts.map((x) => `${x.c.name}: ${x.n}`).join(", ") + ".";
     backupStatus.textContent = msg;
@@ -969,6 +1411,11 @@
       }
       Object.keys(notes).forEach((k) => setNoteText(model, k, notes[k]));
       saveModelFromEdit(model, c.id);
+      // multi-day links and repeating notes: Merge keeps both sides (newer wins for the same one); Replace takes the backup's
+      const ex = (pendingImport.extras || {})[c.id] || { spans: {}, repeats: {} };
+      if (mode === "replace") { saveSpans(c.id, ex.spans); saveRepeats(c.id, ex.repeats); }
+      else { saveSpans(c.id, L.mergeById(loadSpans(c.id), ex.spans)); saveRepeats(c.id, L.mergeById(loadRepeats(c.id), ex.repeats)); }
+      tidySpans(c.id);
     });
     pendingImport = null;
     closeOverlay(); render(); backupBtn.focus();

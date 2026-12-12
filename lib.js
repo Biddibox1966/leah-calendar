@@ -411,9 +411,195 @@
     return out;
   }
 
+  /* ---------- multi-day notes ("Make it more days") ----------
+     The text is really written onto every day (so older versions, sync, backup and the CLI all still see it).
+     A span record { start, days, text, updated } only LINKS the days: a day belongs to the span while its note still
+     contains the span's text as whole lines (spaces/case ignored). Editing "just this day" simply unlinks that day. */
+  function noteLines(t) { return String(t == null ? '' : t).replace(/\r\n?/g, '\n').split('\n').map(function (l) { return l.trim(); }).filter(Boolean); }
+  // index of the first line where block's lines appear in a row inside text, or -1
+  function findBlock(text, block) {
+    var tl = noteLines(text).map(normLine), bl = noteLines(block).map(normLine);
+    if (!bl.length) return -1;
+    for (var i = 0; i + bl.length <= tl.length; i++) {
+      var ok = true;
+      for (var j = 0; j < bl.length; j++) if (tl[i + j] !== bl[j]) { ok = false; break; }
+      if (ok) return i;
+    }
+    return -1;
+  }
+  // replaces the first copy of block inside text with repl ('' removes it). Other lines are kept as they are.
+  function replaceBlock(text, block, repl) {
+    var lines = noteLines(text), i = findBlock(text, block);
+    if (i < 0) return lines.join('\n');
+    var n = noteLines(block).length;
+    return lines.slice(0, i).concat(noteLines(repl), lines.slice(i + n)).join('\n');
+  }
+  function removeBlock(text, block) { return replaceBlock(text, block, ''); }
+  // 0-based position of date inside a span, or -1 (does NOT check the day's text)
+  function spanIndex(span, date) {
+    if (!span || !DATE_KEY.test(date || '')) return -1;
+    var i = dayNum(date) - dayNum(span.start);
+    return i >= 0 && i < span.days ? i : -1;
+  }
+  var MAX_SPAN_DAYS = 31;
+
+  /* ---------- repeating notes: stored as ONE rule, never as copies ----------
+     rule = { start:'YYYY-MM-DD', text, freq, every?, end:{ type:'never'|'until'|'count', until?, count? },
+              exc:{ 'YYYY-MM-DD': { skip:true } | { text } }, updated }
+     freq: daily | weekly | fortnightly | monthly | yearly | days (every N days) | weeks (every N weeks).
+     Monthly keeps the start's day of the month, or the month's last day when the month is shorter (31st -> 30 Apr, 28/29 Feb).
+     Yearly on 29 Feb falls on 28 Feb in other years. "After N times" counts every occurrence, including ones skipped. */
+  var FREQS = ['daily', 'weekly', 'fortnightly', 'monthly', 'yearly', 'days', 'weeks'];
+  var MAX_EVERY = 365, MAX_COUNT = 999, MAX_TEXT = 280;
+  function stepOf(rule) {
+    var n = Math.max(1, Math.min(MAX_EVERY, Math.floor(Number(rule.every) || 1)));
+    switch (rule.freq) {
+      case 'daily': return { days: 1 };
+      case 'weekly': return { days: 7 };
+      case 'fortnightly': return { days: 14 };
+      case 'days': return { days: n };
+      case 'weeks': return { days: 7 * n };
+      case 'monthly': return { months: 1 };
+      case 'yearly': return { months: 12 };
+    }
+    return null;
+  }
+  // the k-th occurrence (k = 0 is the start date)
+  function nthDate(rule, k) {
+    var st = stepOf(rule);
+    if (!st || k < 0) return null;
+    if (st.days) return addDays(rule.start, k * st.days);
+    var p = parseKey(rule.start), mi = (p.m - 1) + k * st.months, y = p.y + Math.floor(mi / 12), m = (mi % 12) + 1;
+    return toKey(y, m, Math.min(p.d, daysInMonth(y, m)));
+  }
+  function withinEnd(rule, k, date) {
+    var e = rule.end || {};
+    if (e.type === 'count') return k < Math.max(1, Number(e.count) || 1);
+    if (e.type === 'until') return !!e.until && date <= e.until;
+    return true;
+  }
+  // index k if date is an occurrence of the rule (before exceptions), else -1
+  function occurrenceIndex(rule, date) {
+    var st = stepOf(rule);
+    if (!st || !DATE_KEY.test(date || '') || date < rule.start) return -1;
+    var k;
+    if (st.days) {
+      var diff = dayNum(date) - dayNum(rule.start);
+      if (diff % st.days) return -1;
+      k = diff / st.days;
+    } else {
+      var a = parseKey(rule.start), b = parseKey(date), md = (b.y - a.y) * 12 + (b.m - a.m);
+      if (md % st.months) return -1;
+      k = md / st.months;
+      if (nthDate(rule, k) !== date) return -1;
+    }
+    return withinEnd(rule, k, date) ? k : -1;
+  }
+  // { date, k, text, edited } if the rule shows on date (exceptions applied), else null
+  function occursOn(rule, date) {
+    if (!rule || rule.deleted) return null;
+    var k = occurrenceIndex(rule, date);
+    if (k < 0) return null;
+    var x = rule.exc && rule.exc[date];
+    if (x && x.skip) return null;
+    var edited = !!(x && typeof x.text === 'string' && x.text.trim());
+    return { date: date, k: k, text: edited ? x.text : rule.text, edited: edited };
+  }
+  // every occurrence between from and to (inclusive), exceptions applied. Cheap: jumps straight to the first one in range.
+  function occurrencesBetween(rule, from, to) {
+    var out = [], st = stepOf(rule);
+    if (!st || !rule || rule.deleted || to < rule.start || to < from) return out;
+    var k = 0;
+    if (from > rule.start) {
+      if (st.days) k = Math.ceil((dayNum(from) - dayNum(rule.start)) / st.days);
+      else { var a = parseKey(rule.start), b = parseKey(from); k = Math.max(0, Math.floor(((b.y - a.y) * 12 + (b.m - a.m)) / st.months)); }
+    }
+    for (var guard = 0; guard < 2000; guard++, k++) {
+      var d = nthDate(rule, k);
+      if (d > to || !withinEnd(rule, k, d)) break;
+      if (d < from) continue;
+      var o = occursOn(rule, d);
+      if (o) out.push(o);
+    }
+    return out;
+  }
+  // last date the rule can show on ('' when it never ends)
+  function lastDate(rule) {
+    var e = rule.end || {};
+    if (e.type === 'count') return nthDate(rule, Math.max(1, Number(e.count) || 1) - 1);
+    if (e.type === 'until') return e.until || '';
+    return '';
+  }
+  var WD_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  var MO_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function shortKey(k) { var p = parseKey(k); return WD_NAMES[weekdayIndex(k)].slice(0, 3) + ' ' + p.d + ' ' + MO_SHORT[p.m - 1] + ' ' + p.y; }
+  // plain words, e.g. "Every week on Friday, 5 times" / "Every month on the 31st (or the last day), until Thu 31 Dec 2026"
+  function describeRule(rule) {
+    var p = parseKey(rule.start), wd = WD_NAMES[weekdayIndex(rule.start)], n = Math.max(1, Math.floor(Number(rule.every) || 1)), s;
+    switch (rule.freq) {
+      case 'daily': s = 'Every day'; break;
+      case 'weekly': s = 'Every week on ' + wd; break;
+      case 'fortnightly': s = 'Every fortnight on ' + wd; break;
+      case 'monthly': s = 'Every month on the ' + p.d + ordSuffix(p.d) + (p.d > 28 ? ' (or the last day)' : ''); break;
+      case 'yearly': s = 'Every year on ' + p.d + ' ' + MO_SHORT[p.m - 1] + (p.m === 2 && p.d === 29 ? ' (28 Feb in other years)' : ''); break;
+      case 'days': s = n === 1 ? 'Every day' : 'Every ' + n + ' days'; break;
+      case 'weeks': s = (n === 1 ? 'Every week' : 'Every ' + n + ' weeks') + ' on ' + wd; break;
+      default: s = 'Repeats';
+    }
+    var e = rule.end || {};
+    if (e.type === 'count') s += ', ' + (Number(e.count) === 1 ? 'once' : e.count + ' times');
+    else if (e.type === 'until' && e.until) s += ', until ' + shortKey(e.until);
+    return s;
+  }
+  // Cleans a rule read from storage or a backup. Returns the rule, or null if it is not usable.
+  function cleanRule(r) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+    if (!DATE_KEY.test(r.start || '') || FREQS.indexOf(r.freq) < 0) return null;
+    var text = typeof r.text === 'string' ? r.text.trim().slice(0, MAX_TEXT) : '';
+    if (!text) return null;
+    var out = { start: r.start, text: text, freq: r.freq, end: { type: 'never' }, exc: {}, updated: typeof r.updated === 'string' && !isNaN(Date.parse(r.updated)) ? r.updated : '1970-01-01T00:00:00.000Z' };
+    if (r.freq === 'days' || r.freq === 'weeks') out.every = Math.max(1, Math.min(MAX_EVERY, Math.floor(Number(r.every) || 1)));
+    var e = r.end || {};
+    if (e.type === 'until' && DATE_KEY.test(e.until || '') && e.until >= r.start) out.end = { type: 'until', until: e.until };
+    else if (e.type === 'count' && Number(e.count) >= 1) out.end = { type: 'count', count: Math.min(MAX_COUNT, Math.floor(Number(e.count))) };
+    var exc = r.exc && typeof r.exc === 'object' && !Array.isArray(r.exc) ? r.exc : {};
+    Object.keys(exc).forEach(function (d) {
+      var x = exc[d];
+      if (!DATE_KEY.test(d) || !x || typeof x !== 'object') return;
+      if (x.skip === true) out.exc[d] = { skip: true };
+      else if (typeof x.text === 'string' && x.text.trim()) out.exc[d] = { text: x.text.trim().slice(0, MAX_TEXT) };
+    });
+    return out;
+  }
+  function cleanSpan(sp) {
+    if (!sp || typeof sp !== 'object' || Array.isArray(sp)) return null;
+    var days = Math.floor(Number(sp.days));
+    var text = typeof sp.text === 'string' ? noteLines(sp.text).join('\n') : '';
+    if (!DATE_KEY.test(sp.start || '') || !(days >= 2 && days <= MAX_SPAN_DAYS) || !text) return null;
+    return { start: sp.start, days: days, text: text, updated: typeof sp.updated === 'string' && !isNaN(Date.parse(sp.updated)) ? sp.updated : '1970-01-01T00:00:00.000Z' };
+  }
+  // { id: thing } map, cleaned; bad entries are dropped. Returns { map } or { error } when it is not an object at all.
+  function cleanMap(m, fn) {
+    if (m === undefined || m === null) return { map: {} };
+    if (typeof m !== 'object' || Array.isArray(m)) return { error: 'bad-map' };
+    var out = {};
+    Object.keys(m).forEach(function (id) { if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return; var c = fn(m[id]); if (c) out[id] = c; });
+    return { map: out };
+  }
+  // newer 'updated' wins per id; ids only on one side are kept
+  function mergeById(a, b) {
+    var out = {}, k;
+    for (k in a) out[k] = a[k];
+    for (k in b) if (!out[k] || (Date.parse(b[k].updated) || 0) >= (Date.parse(out[k].updated) || 0)) out[k] = b[k];
+    return out;
+  }
+
   return {
     APP_NAME: APP_NAME, DATE_KEY: DATE_KEY,
-    toKey: toKey, parseKey: parseKey, addDays: addDays, weekdayIndex: weekdayIndex, dayNum: dayNum,
+    toKey: toKey, parseKey: parseKey, addDays: addDays, weekdayIndex: weekdayIndex, dayNum: dayNum, daysInMonth: daysInMonth,
+    noteLines: noteLines, findBlock: findBlock, replaceBlock: replaceBlock, removeBlock: removeBlock, spanIndex: spanIndex, MAX_SPAN_DAYS: MAX_SPAN_DAYS,
+    FREQS: FREQS, nthDate: nthDate, occurrenceIndex: occurrenceIndex, occursOn: occursOn, occurrencesBetween: occurrencesBetween,
+    lastDate: lastDate, describeRule: describeRule, cleanRule: cleanRule, cleanSpan: cleanSpan, cleanMap: cleanMap, mergeById: mergeById,
     parseDatePhrase: parseDatePhrase,
     selectionText: selectionText, appendSnippet: appendSnippet, mergeDayLines: mergeDayLines, normLine: normLine,
     mergeModels: mergeModels, sameModel: sameModel, liveNotes: liveNotes, migrateV1: migrateV1,
