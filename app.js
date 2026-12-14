@@ -36,6 +36,7 @@
   const cancelBtn = $("cancelBtn"), clearBtn = $("clearBtn"), saveBtn = $("saveBtn");
   const typeBtn = $("typeBtn"), quickSheet = $("quickSheet"), quickInput = $("quickInput"), quickTarget = $("quickTarget"), quickMsg = $("quickMsg"), quickAddBtn = $("quickAddBtn"), quickCancelBtn = $("quickCancelBtn");
   const micBtn = $("micBtn"), micLabel = $("micLabel"), micStatus = $("micStatus");
+  const diaryInput = $("diaryInput"), diaryMic = $("diaryMic"), diaryMicLabel = $("diaryMicLabel"), diaryStatus = $("diaryStatus"), diaryMicStatus = $("diaryMicStatus");
   const backupSheet = $("backupSheet"), backupLead = $("backupLead"), backupStatus = $("backupStatus");
   const backupMainActions = $("backupMainActions"), restoreChoices = $("restoreChoices"), replaceConfirm = $("replaceConfirm");
   const exportBtn = $("exportBtn"), importBtn = $("importBtn"), backupCloseBtn = $("backupCloseBtn");
@@ -122,6 +123,21 @@
     if (!calById(id)) return {};
     const r = L.cleanMap(readJson(extraKey(kind, id)), kind === "spans" ? L.cleanSpan : L.cleanRule);
     return r.map || {};
+  }
+  /* ---------- "How the day went": a private diary line per date, per calendar. Stays on the phone: it is in Backup, but never in sync. ---------- */
+  const DIARY_MAX = 4000;
+  function cleanDiaryEntry(x) {
+    if (!x || typeof x !== "object" || Array.isArray(x) || typeof x.text !== "string") return null;
+    const text = x.text.replace(/\r\n?/g, "\n").trim().slice(0, DIARY_MAX);
+    if (!text) return null;
+    return { text, updated: typeof x.updated === "string" && !isNaN(Date.parse(x.updated)) ? x.updated : "1970-01-01T00:00:00.000Z" };
+  }
+  const cleanDiary = (raw) => L.cleanMap(raw, cleanDiaryEntry).map || {};
+  const loadDiary = (id) => (calById(id) ? cleanDiary(readJson(extraKey("diary", id))) : {});
+  function saveDiary(id, map) {
+    if (!calById(id)) return;
+    if (Object.keys(map).length) localStorage.setItem(extraKey("diary", id), JSON.stringify(map));
+    else localStorage.removeItem(extraKey("diary", id));
   }
   function saveMap(kind, id, map) {
     if (!calById(id)) return;
@@ -315,7 +331,7 @@
     speakCaption.appendChild(b);
     if (cal === "all") speakCaption.append(". You'll choose whose calendar next.");
   }
-  function goToToday() { const t = now(); viewYear = t.getFullYear(); viewMonth = t.getMonth(); render(); }
+  function goToToday() { stopAllSpeech("Stopped listening because you changed month. Nothing was saved. Tap Speak a note to try again.", { mic: false }); const t = now(); viewYear = t.getFullYear(); viewMonth = t.getMonth(); render(); }
   function showMonthOf(key) {
     const d = fromKey(key);
     if (d.getFullYear() !== viewYear || d.getMonth() !== viewMonth) { viewYear = d.getFullYear(); viewMonth = d.getMonth(); }
@@ -379,6 +395,14 @@
   // recogniser instance (a late onend / onresult / onerror from the previous attempt) are ignored, so they can never reset this attempt.
   // Returns { id, stop(), finishNow(), abort(), isEnded() }.
   let sessionSeq = 0;
+  let liveRec = null;   // the one recogniser instance that may be holding the microphone right now
+  // Fully lets go of a recogniser: no more events from it, and abort() so iOS really releases the microphone (harmless if it already ended).
+  function releaseRec(r) {
+    if (!r) return;
+    r.onstart = r.onaudiostart = r.onsoundstart = r.onspeechstart = r.onresult = r.onerror = r.onend = null;
+    try { r.abort(); } catch { /* ignore */ }
+    if (liveRec === r) liveRec = null;
+  }
   function listen(h) {
     const Ctor = speechCtor();
     const sid = ++sessionSeq;
@@ -388,6 +412,7 @@
     const finish = () => {
       if (ended) return;
       ended = true; clearTimers();
+      releaseRec(rec);                                            // every session ends with its recogniser fully released
       if (!started && !code && !userStopped) code = "no-start";   // ended without ever starting: treat as failure, not "no speech"
       logSpeech(`end#${sid}:` + (code || "ok") + (latest ? "" : ":empty"));
       // stopped: true when Leah tapped stop herself. Whatever was heard (interim included) is always handed over.
@@ -411,8 +436,11 @@
     function begin() {
       const g = ++gen;
       retrying = false;
+      if (liveRec && liveRec !== rec) releaseRec(liveRec);        // a forgotten instance must never keep the microphone from this one
+      const old = rec;
       const r = new Ctor();
-      rec = r;
+      rec = r; liveRec = r;
+      if (old && old !== r) releaseRec(old);                      // retry: let go of the previous instance before the new one starts
       r.lang = "en-AU";
       r.interimResults = true;
       r.continuous = false;
@@ -457,17 +485,21 @@
       stop() { if (ended || userStopped) return; userStopped = true; retrying = false; clearTimeout(startTimer); clearTimeout(retryTimer); try { rec.stop(); } catch { /* ignore */ } armGrace(); },
       // A second tap while we are still waiting for the words: stop waiting, save whatever has been heard right now.
       finishNow() { if (ended) return; userStopped = true; clearTimeout(retryTimer); try { rec.abort(); } catch { /* ignore */ } finish(); },
-      abort() { userStopped = true; ended = true; clearTimers(); try { rec.abort(); } catch { /* ignore */ } }
+      abort() { userStopped = true; ended = true; clearTimers(); releaseRec(rec); }
     };
     try {
       begin();
-      startTimer = setTimeout(() => {                // watchdog: never leave the button looking dead
+      const watchdog = () => {                       // never leave the button looking dead
         if (started || ended || userStopped) return;
         logSpeech("watchdog");
+        if (!retried) {                              // iOS sometimes swallows a start() while it is still letting go of the microphone: once more, fresh recogniser
+          retried = true; logSpeech("retry-watchdog");
+          try { begin(); startTimer = setTimeout(watchdog, START_WATCHDOG_MS); return; } catch (err) { logSpeech("throw:" + (err && err.name)); code = code || "start-failed"; finish(); return; }
+        }
         code = code || "no-start";
-        try { rec.abort(); } catch { /* ignore */ }
         finish();
-      }, START_WATCHDOG_MS);
+      };
+      startTimer = setTimeout(watchdog, START_WATCHDOG_MS);
     } catch (err) {
       logSpeech("throw:" + (err && err.name));
       code = "start-failed";
@@ -496,6 +528,7 @@
     }
     if (!speechSupported()) { setMicStatus(UNSUPPORTED); noteInput.focus(); return; }
     setMicStatus("");
+    stopDiaryMic(true);                                          // only ONE recogniser may ever be live
     const base = noteInput.value;
     const sep = base && !/\s$/.test(base) ? " " : "";
     setMicUi("starting");
@@ -513,6 +546,74 @@
       }
     });
     if (!mic.isEnded()) micCtl = mic;                           // a start() that failed straight away has already finished: don't keep a dead handle
+  });
+
+  /* --- "How the day went": autosaved as she types (short pause), when she leaves the box, and when the sheet closes --- */
+  let diaryCal = null, diaryKey = null, diaryDirty = false, diaryTimer = null, diaryStatusTimer = null;
+  const DIARY_SAVE_MS = 700;
+  function setDiaryStatus(msg) { diaryStatus.textContent = msg; }
+  function flushDiary() {
+    clearTimeout(diaryTimer); diaryTimer = null;
+    if (!diaryDirty || !diaryKey || !calById(diaryCal)) { diaryDirty = false; return; }
+    diaryDirty = false;
+    const map = loadDiary(diaryCal), e = cleanDiaryEntry({ text: diaryInput.value, updated: stamp() });
+    if (e) map[diaryKey] = e; else delete map[diaryKey];
+    saveDiary(diaryCal, map);
+    setDiaryStatus(e ? "Saved" : "");
+  }
+  function loadDiaryIntoBox(id, key) {
+    flushDiary();
+    diaryCal = id; diaryKey = key; diaryDirty = false;
+    const e = loadDiary(id)[key];
+    diaryInput.value = e ? e.text : "";
+    setDiaryStatus(e ? "Saved" : "");
+    setDiaryMicUi(false); diaryMicStatus.hidden = true; diaryMicStatus.textContent = "";
+    diaryMic.hidden = !speechSupported();
+  }
+  diaryInput.addEventListener("input", () => {
+    diaryDirty = true; setDiaryStatus("Saving…");
+    clearTimeout(diaryTimer); diaryTimer = setTimeout(flushDiary, DIARY_SAVE_MS);
+  });
+  diaryInput.addEventListener("blur", flushDiary);
+  window.addEventListener("pagehide", flushDiary);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushDiary(); });
+  // dictation into the diary box: the same fixed listen() as everywhere else (fresh recogniser per tap, full release at the end)
+  let diaryCtl = null, diaryStopping = false;
+  function setDiaryMicUi(state) {
+    diaryMic.classList.toggle("listening", !!state);
+    diaryMic.setAttribute("aria-pressed", String(!!state));
+    diaryMicLabel.textContent = state === "starting" ? "Starting… tap to cancel" : state ? "Listening… tap to stop" : "Tap to speak";
+  }
+  function setDiaryMicStatus(msg) { diaryMicStatus.hidden = !msg; diaryMicStatus.textContent = msg || ""; }
+  function stopDiaryMic(abort) {
+    if (!diaryCtl) return;
+    if (abort) { diaryCtl.abort(); diaryCtl = null; diaryStopping = false; setDiaryMicUi(false); }
+    else diaryCtl.stop();
+  }
+  diaryMic.addEventListener("click", () => {
+    if (diaryCtl) {
+      if (diaryStopping) { diaryCtl.finishNow(); return; }
+      diaryStopping = true; diaryMicLabel.textContent = "Finishing up…"; stopDiaryMic(false); return;
+    }
+    if (!speechSupported()) { setDiaryMicStatus(UNSUPPORTED); diaryInput.focus(); return; }
+    if (micCtl) { micCtl.abort(); micCtl = null; micStopping = false; setMicUi(false); }   // only ONE recogniser may ever be live
+    setDiaryMicStatus("");
+    const base = diaryInput.value, sep = base && !/\s$/.test(base) ? " " : "";
+    setDiaryMicUi("starting"); diaryStopping = false;
+    const ctl = listen({
+      onStart: () => { if (!diaryStopping) setDiaryMicUi("listening"); },
+      onText: (text) => { diaryInput.value = (base + sep + text).slice(0, DIARY_MAX); diaryDirty = true; setDiaryStatus("Saving…"); clearTimeout(diaryTimer); diaryTimer = setTimeout(flushDiary, DIARY_SAVE_MS); },
+      onEnd: ({ text, errored, code, stopped, sid }) => {
+        if (diaryCtl && diaryCtl.id !== sid) return;
+        diaryCtl = null; diaryStopping = false;
+        setDiaryMicUi(false);
+        flushDiary();
+        if (errored && !(stopped && text)) setDiaryMicStatus(speechMessage(code) + " You can also just type here.");
+        else if (!text) setDiaryMicStatus(stopped ? NOTHING_HEARD : speechMessage("no-speech"));
+        diaryInput.focus({ preventScroll: true });
+      }
+    });
+    if (!ctl.isEnded()) diaryCtl = ctl;
   });
 
   /* --- one-tap "Speak a note" --- */
@@ -618,6 +719,17 @@
     });
     if (!sp.isEnded()) speakCtl = sp;                           // a start() that failed straight away has already finished: don't keep a dead handle
   });
+  // Full teardown of anything listening (Speak a note AND the note-sheet mic): used on navigation, opening a day, leaving the app.
+  function stopAllSpeech(msg, { mic = true } = {}) {
+    let was = false;
+    if (speakCtl) { was = true; speakCtl.abort(); speakCtl = null; speakStopping = false; speakHeard = ""; setSpeakUi(false); }
+    if (mic && micCtl) { was = true; micCtl.abort(); micCtl = null; micStopping = false; setMicUi(false); setMicStatus(msg || ""); }
+    if (mic && diaryCtl) { was = true; stopDiaryMic(true); setDiaryMicStatus(msg || ""); }
+    if (was && msg) showToast(msg, { ms: 6000 });             // never silent
+    return was;
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") stopAllSpeech("Stopped listening because you left the app. Nothing was saved. Tap Speak a note to try again."); });
+  window.addEventListener("pagehide", () => { stopAllSpeech(""); });
   typeBtn.addEventListener("click", () => {
     if (speakCtl) { const heard = speakHeard; speakCtl.abort(); speakCtl = null; speakStopping = false; speakHeard = ""; setSpeakUi(false); openQuickEntry({ msg: heard ? "Here's what I heard so far. Check it and tap Add note." : "", text: heard }); return; }   // keep any words already heard
     openQuickEntry({ msg: "" });
@@ -630,12 +742,15 @@
   /* ---------- sheets ---------- */
   const sheets = { note: sheet, backup: backupSheet, sync: syncSheet, quick: quickSheet, all: allSheet };
   function showSheet(name) {
+    stopAllSpeech("Stopped listening because you opened a day. Nothing was saved. Tap Speak a note to try again.", { mic: false });   // Speak a note never keeps listening behind a sheet
     activeSheet = name;
     Object.entries(sheets).forEach(([k, el]) => { el.hidden = k !== name; });
     overlay.hidden = false;
     document.body.classList.add("sheet-open");
   }
   function closeOverlay() {
+    stopDiaryMic(true);
+    flushDiary();                                      // whatever is in the diary box is saved before the sheet goes
     stopMic(true);
     if (typeof hideChoice === "function" && choiceResolve) hideChoice(null);
     stopSelTracking();
@@ -664,6 +779,8 @@
     sheetTitle.textContent = formatLongDate(fromKey(key));
     sheetOwner.textContent = calById(sheetCal).possessive;
     noteInput.value = loadNotes(sheetCal)[key] || "";
+    stopDiaryMic(true);
+    loadDiaryIntoBox(sheetCal, key);
     setMicUi(false);
     if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
     else { micBtn.hidden = true; setMicStatus(UNSUPPORTED); }
@@ -1327,6 +1444,8 @@
       const model = loadModel(c.id), notes = {};
       Object.keys(L.liveNotes(model)).forEach((k) => { notes[k] = { text: model[k].text, updated: model[k].updated }; });
       calendars[c.id] = { name: c.name, notes, spans: loadSpans(c.id), repeats: loadRepeats(c.id) };
+      const diary = loadDiary(c.id);
+      if (Object.keys(diary).length) calendars[c.id].diary = diary;   // optional: older backups have none, older apps ignore it
     });
     return { app: L.APP_NAME, format: 4, exported: dateKey(now()), updated: nowIso(), calendars };
   }
@@ -1368,7 +1487,7 @@
         byCal[id] = liveTextMap(parsed.notes);
         const sp = L.cleanMap(cs[id].spans, L.cleanSpan), rp = L.cleanMap(cs[id].repeats, L.cleanRule);
         if (sp.error || rp.error) return { error: BACKUP_ERROR };
-        extras[id] = { spans: sp.map, repeats: rp.map };
+        extras[id] = { spans: sp.map, repeats: rp.map, diary: cs[id].diary === undefined ? null : cleanDiary(cs[id].diary) };   // null = this backup has no diary section
       }
       if (!Object.keys(byCal).length) return { error: BACKUP_ERROR };
       return { byCal, extras, legacy: false };
@@ -1391,6 +1510,8 @@
     let msg = total === 1 ? "This backup has 1 note." : `This backup has ${total} notes.`;
     const reps = importCals().reduce((t, c) => t + Object.keys(((imp.extras || {})[c.id] || {}).repeats || {}).length, 0);
     if (reps) msg += reps === 1 ? " It also has 1 repeating note." : ` It also has ${reps} repeating notes.`;
+    const dia = importCals().reduce((t, c) => t + Object.keys(((imp.extras || {})[c.id] || {}).diary || {}).length, 0);
+    if (dia) msg += dia === 1 ? " It also has 1 diary entry." : ` It also has ${dia} diary entries.`;
     if (imp.legacy) msg += " It is an older backup, so it goes into Leah's calendar.";
     else msg += " " + counts.map((x) => `${x.c.name}: ${x.n}`).join(", ") + ".";
     backupStatus.textContent = msg;
@@ -1417,6 +1538,9 @@
       if (mode === "replace") { saveSpans(c.id, ex.spans); saveRepeats(c.id, ex.repeats); }
       else { saveSpans(c.id, L.mergeById(loadSpans(c.id), ex.spans)); saveRepeats(c.id, L.mergeById(loadRepeats(c.id), ex.repeats)); }
       tidySpans(c.id);
+      if (ex.diary) {   // diary: Replace takes the backup's; Merge keeps both (newer wins per day). A backup with no diary section leaves the diary alone.
+        saveDiary(c.id, mode === "replace" ? ex.diary : L.mergeById(loadDiary(c.id), ex.diary));
+      }
     });
     pendingImport = null;
     closeOverlay(); render(); backupBtn.focus();
@@ -1584,8 +1708,7 @@
   }
   function setCal(id) {
     if (!viewById(id) || id === cal) return;
-    const wasListening = !!speakCtl;
-    if (speakCtl) { speakCtl.abort(); speakCtl = null; speakStopping = false; speakHeard = ""; setSpeakUi(false); }   // never let a half-heard note land in the wrong calendar
+    const wasListening = stopAllSpeech("", { mic: false });   // never let a half-heard note land in the wrong calendar
     hideToast();
     cal = id;
     try { localStorage.setItem(CAL_KEY, id); } catch { /* private mode: it just won't be remembered */ }
@@ -1604,8 +1727,8 @@
   });
 
   /* ---------- wiring ---------- */
-  prevBtn.addEventListener("click", () => { viewMonth -= 1; if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; } render(); });
-  nextBtn.addEventListener("click", () => { viewMonth += 1; if (viewMonth > 11) { viewMonth = 0; viewYear += 1; } render(); });
+  prevBtn.addEventListener("click", () => { stopAllSpeech("Stopped listening because you changed month. Nothing was saved. Tap Speak a note to try again.", { mic: false }); viewMonth -= 1; if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; } render(); });
+  nextBtn.addEventListener("click", () => { stopAllSpeech("Stopped listening because you changed month. Nothing was saved. Tap Speak a note to try again.", { mic: false }); viewMonth += 1; if (viewMonth > 11) { viewMonth = 0; viewYear += 1; } render(); });
   todayBtn.addEventListener("click", goToToday);
   backupBtn.addEventListener("click", openBackupSheet);
   syncBtn.hidden = !SYNC_ENABLED;

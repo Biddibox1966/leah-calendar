@@ -1,6 +1,7 @@
 :root {
   /* Leah (green) is the default theme; Dave and Naomi override these below via <html data-cal="..."> */
   --accent: #1B7F57;        --accent-hover: #146B47;   --accent-rgb: 27, 127, 87;
+  --diary-bg: #D9EBFA;      --diary-border: #A9CDEA;   /* "How the day went": soft blue beside the green day box */
   --brand: #14573E;         --brand-rgb: 20, 87, 62;
   --soft: #D8F0E3;          --soft-hover: #C6E8D6;     --mist: #EEF8F2;
   --blush: #F2FAF5;         --blush-deep: #CDEBDB;
@@ -19,6 +20,7 @@
 }
 :root[data-cal="dave"], [data-theme="dave"] {
   --accent: #C42B45;        --accent-hover: #A91F39;   --accent-rgb: 196, 43, 69;
+  --diary-bg: #D9EBFA;      --diary-border: #A9CDEA;   /* soft blue beside the pink day box */
   --brand: #8F1D3A;         --brand-rgb: 143, 29, 58;
   --soft: #FBDDE3;          --soft-hover: #F8CBD4;     --mist: #FDEFF2;
   --blush: #FFF3F5;         --blush-deep: #F9D0D9;
@@ -30,6 +32,7 @@
 }
 :root[data-cal="naomi"], [data-theme="naomi"] {
   --accent: #2B6BD6;        --accent-hover: #1F57B5;   --accent-rgb: 43, 107, 214;
+  --diary-bg: #D8F1DE;      --diary-border: #9FD3AD;   /* soft green beside the blue day box */
   --brand: #1B3F8F;         --brand-rgb: 27, 63, 143;
   --soft: #DCE8FB;          --soft-hover: #CBDCF7;     --mist: #EEF4FD;
   --blush: #F2F7FE;         --blush-deep: #CFDFF8;
@@ -923,3 +926,15 @@ body.sheet-open .toast:not(.top) { bottom: auto; top: calc(14px + var(--safe-top
 .sync-more summary { min-height: 44px; display: flex; align-items: center; font-size: 0.9rem; font-weight: 700; color: var(--muted); cursor: pointer; }
 .sync-more .btn { width: 100%; }
 
+
+/* ---------- "How the day went" diary box (under the day's note box; its own soft colour, not the day box's) ---------- */
+.diary-box { margin: 14px 0 0; padding: 12px 14px 10px; border-radius: 18px; background: var(--diary-bg); box-shadow: inset 0 0 0 1.5px var(--diary-border); }
+.diary-label { display: block; margin: 0 0 6px; font-size: 0.95rem; font-weight: 700; color: var(--ink); }
+#diaryInput {
+  width: 100%; resize: none; min-height: 84px; border: 2px solid var(--diary-border); border-radius: 14px; padding: 10px 12px;
+  font: inherit; font-size: 1rem; line-height: 1.45; color: var(--ink); background: rgba(255, 255, 255, 0.72); outline: none;
+}
+#diaryInput:focus { border-color: var(--brand); background: var(--white); box-shadow: 0 0 0 3px rgba(var(--brand-rgb), 0.18); }
+.diary-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.diary-mic { margin: 0; flex: 0 0 auto; width: auto; min-height: 40px; padding: 0 16px; }
+.diary-status { margin-left: auto; font-size: 0.85rem; color: var(--muted); }
