@@ -68,7 +68,10 @@
     <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
       <div class="handle" aria-hidden="true"></div>
       <p id="sheetOwner" class="sheet-owner">Leah's calendar</p>
-      <h2 id="sheetTitle">Date</h2>
+      <div class="sheet-title-row">
+        <h2 id="sheetTitle">Date</h2>
+        <button type="button" id="saveTopBtn" class="btn primary save-top-btn">Save</button>
+      </div>
       <label for="noteInput" class="sr-only">Note for this date</label>
       <textarea id="noteInput" maxlength="1000" rows="5" placeholder="What’s on? Type or speak it, with any details you like…"></textarea>
       <button type="button" id="micBtn" class="mic-btn" aria-pressed="false">
@@ -76,6 +79,10 @@
         <span id="micLabel">Tap to speak</span>
       </button>
       <p id="micStatus" class="mic-status" aria-live="polite" hidden></p>
+      <div id="micHelp" class="mic-help">
+        <button type="button" id="micHelpBtn" class="mic-help-btn" aria-expanded="false" aria-controls="micHelpText"><span class="mic-help-q" aria-hidden="true">?</span><span>Mic keeps asking?</span></button>
+        <p id="micHelpText" class="mic-help-text" hidden>Mic keeps asking? On your iPhone open Settings &gt; Apps &gt; Safari &gt; Microphone and choose Allow.</p>
+      </div>
       <div id="diaryBox" class="diary-box">
         <label for="diaryInput" class="diary-label">How the day went</label>
         <textarea id="diaryInput" maxlength="4000" rows="3" placeholder="Jot down how the day really went… it saves by itself."></textarea>

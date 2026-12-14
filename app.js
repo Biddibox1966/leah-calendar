@@ -34,6 +34,7 @@
   const backupBtn = $("backupBtn"), syncBtn = $("syncBtn");
   const overlay = $("overlay"), sheet = $("sheet"), sheetTitle = $("sheetTitle"), noteInput = $("noteInput");
   const cancelBtn = $("cancelBtn"), clearBtn = $("clearBtn"), saveBtn = $("saveBtn");
+  const saveTopBtn = $("saveTopBtn"), micHelpBtn = $("micHelpBtn"), micHelpText = $("micHelpText");
   const typeBtn = $("typeBtn"), quickSheet = $("quickSheet"), quickInput = $("quickInput"), quickTarget = $("quickTarget"), quickMsg = $("quickMsg"), quickAddBtn = $("quickAddBtn"), quickCancelBtn = $("quickCancelBtn");
   const micBtn = $("micBtn"), micLabel = $("micLabel"), micStatus = $("micStatus");
   const photoAddBtn = $("photoAddBtn"), photoInput = $("photoInput"), photoThumbs = $("photoThumbs"), photoStatus = $("photoStatus");
@@ -940,6 +941,7 @@
     setMicUi(false);
     if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
     else { micBtn.hidden = true; setMicStatus(UNSUPPORTED); }
+    setMicHelp(false);
     setNoteMode();
     updateSpeakCaption();
     showSheet("note");
@@ -1136,13 +1138,13 @@
   function askChoice(msg, oneLabel, allLabel) {
     hideChoice();
     choiceMsg.textContent = msg; choiceOne.textContent = oneLabel; choiceAll.textContent = allLabel;
-    choicePanel.hidden = false; noteActions.hidden = true;
+    choicePanel.hidden = false; noteActions.hidden = true; saveTopBtn.hidden = true;
     choicePanel.scrollIntoView({ block: "nearest", behavior: "smooth" });
     choiceOne.focus({ preventScroll: true });
     return new Promise((res) => { choiceResolve = res; });
   }
   function hideChoice(answer = null) {
-    choicePanel.hidden = true; noteActions.hidden = false;
+    choicePanel.hidden = true; noteActions.hidden = false; saveTopBtn.hidden = false;
     const r = choiceResolve; choiceResolve = null;
     if (r) r(answer);
   }
@@ -1174,6 +1176,7 @@
 
   async function saveSelected() {
     if (!selectedKey) return;
+    flushDiary();                                      // v15: Save (top or bottom) also writes whatever is in the "How the day went" box, even mid-pause
     const key = selectedKey, id = sheetCal, text = noteInput.value.trim();
     if (sheetMode === "instance") return saveInstance(key, id, text);
     const model = loadModel(id);
@@ -1960,6 +1963,10 @@
   if (SYNC_ENABLED) syncBtn.addEventListener("click", openSyncSheet);
   cancelBtn.addEventListener("click", closeOverlay);
   saveBtn.addEventListener("click", saveSelected);
+  saveTopBtn.addEventListener("click", saveSelected);   // v15: same Save, reachable without scrolling
+  // v15: small "?" mic tip, only shown when she taps it (never pops up by itself)
+  function setMicHelp(open) { micHelpText.hidden = !open; micHelpBtn.setAttribute("aria-expanded", String(!!open)); }
+  micHelpBtn.addEventListener("click", () => setMicHelp(micHelpText.hidden));
   clearBtn.addEventListener("click", clearSelected);
   backupCloseBtn.addEventListener("click", closeOverlay);
   syncCloseBtn.addEventListener("click", closeOverlay);
