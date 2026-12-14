@@ -1,6 +1,6 @@
 {
-  "name": "Leah's Calendar",
-  "short_name": "Leah's Calendar",
+  "name": "Leah's Phone Calendar",
+  "short_name": "Leah's Phone Calendar",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

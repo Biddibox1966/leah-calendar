@@ -6,7 +6,7 @@
   const STATE_KEY = "leahcal:v2:syncstate"; // { sha, lastSynced, status, message, dirty }
   const CAL_KEY = "leahcal:v2:current";     // id of the calendar shown last, so the app reopens on it
   const CALS = [   // order matters: the tabs show them in this order
-    { id: "leah", name: "Leah", title: "Leah's Calendar", possessive: "Leah's calendar", accent: "#1B7F57" },
+    { id: "leah", name: "Leah", title: "Leah's Phone Calendar", possessive: "Leah's calendar", accent: "#1B7F57" },
     { id: "dave", name: "Dave", title: "Dave's Calendar", possessive: "Dave's calendar", accent: "#C42B45" },
     { id: "naomi", name: "Naomi", title: "Naomi's Calendar", possessive: "Naomi's calendar", accent: "#2B6BD6" }
   ];
@@ -346,7 +346,7 @@
 
   /* ---------- speech ---------- */
   const standalone = () => { try { return navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches); } catch { return false; } };
-  const TIPS = "Try opening Leah's Calendar in Safari, check Siri & Dictation are on in Settings, or tap the microphone key on your keyboard.";
+  const TIPS = "Try opening Leah's Phone Calendar in Safari, check Siri & Dictation are on in Settings, or tap the microphone key on your keyboard.";
   const SPEECH_ERRORS = {
     "not-allowed": "The microphone is blocked. Allow the microphone for this site in Settings, or use the microphone key on your keyboard.",
     "service-not-allowed": "Voice isn't available here. " + TIPS,
