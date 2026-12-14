@@ -36,6 +36,9 @@
   const cancelBtn = $("cancelBtn"), clearBtn = $("clearBtn"), saveBtn = $("saveBtn");
   const typeBtn = $("typeBtn"), quickSheet = $("quickSheet"), quickInput = $("quickInput"), quickTarget = $("quickTarget"), quickMsg = $("quickMsg"), quickAddBtn = $("quickAddBtn"), quickCancelBtn = $("quickCancelBtn");
   const micBtn = $("micBtn"), micLabel = $("micLabel"), micStatus = $("micStatus");
+  const photoAddBtn = $("photoAddBtn"), photoInput = $("photoInput"), photoThumbs = $("photoThumbs"), photoStatus = $("photoStatus");
+  const photoViewer = $("photoViewer"), photoViewImg = $("photoViewImg"), photoMeta = $("photoMeta"), photoCloseBtn = $("photoCloseBtn");
+  const photoRemoveBtn = $("photoRemoveBtn"), photoConfirm = $("photoConfirm"), photoConfirmMsg = $("photoConfirmMsg"), photoConfirmYes = $("photoConfirmYes"), photoConfirmNo = $("photoConfirmNo"), photoViewActions = $("photoViewActions");
   const diaryInput = $("diaryInput"), diaryMic = $("diaryMic"), diaryMicLabel = $("diaryMicLabel"), diaryStatus = $("diaryStatus"), diaryMicStatus = $("diaryMicStatus");
   const backupSheet = $("backupSheet"), backupLead = $("backupLead"), backupStatus = $("backupStatus");
   const backupMainActions = $("backupMainActions"), restoreChoices = $("restoreChoices"), replaceConfirm = $("replaceConfirm");
@@ -209,6 +212,7 @@
       if (isSameDay(d, today)) btn.classList.add("today");
       if (key === chosenKey) btn.classList.add("chosen");
       if (note || rtexts.length) btn.classList.add("has-note");
+      if (hasPhoto(key)) btn.classList.add("has-photo");
       if (inSpan) {   // a multi-day note: a joined bar under the days, and "2/3" in the corner
         const last = inSpan.sp.days - 1;
         btn.classList.add("span", inSpan.i === 0 ? "span-start" : inSpan.i === last ? "span-end" : "span-mid");
@@ -291,6 +295,7 @@
       if (isSameDay(d, today)) btn.classList.add("today");
       if (key === chosenKey) btn.classList.add("chosen");
       if (lines.length) btn.classList.add("has-note");
+      if (hasPhoto(key)) btn.classList.add("has-photo");
       const num = document.createElement("span");
       num.className = "num";
       num.textContent = String(d.getDate());
@@ -616,6 +621,155 @@
     if (!ctl.isEnded()) diaryCtl = ctl;
   });
 
+  /* ---------- photos: kept on THIS phone in IndexedDB (downscaled JPEG). Leah's own photos are never sent anywhere; Biddi's arrive through sync ---------- */
+  const PHOTO_MAX_EDGE = 1600, PHOTO_QUALITY = 0.8, PHOTO_MAX_BYTES = 12 * 1024 * 1024, PHOTO_MAX_PER_DAY = 40;
+  let photoDbP = null;
+  function photoDb() {
+    if (photoDbP) return photoDbP;
+    photoDbP = new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error("no-idb")); return; }
+      const req = indexedDB.open("leahcal-photos", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        db.createObjectStore("photos", { keyPath: "id" }).createIndex("cd", ["cal", "date"]);
+        db.createObjectStore("hidden", { keyPath: "id" });   // Biddi's pictures Leah removed: never fetched again
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("idb"));
+    });
+    photoDbP.catch(() => { photoDbP = null; });
+    return photoDbP;
+  }
+  const idbReq = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  async function photoTx(stores, mode, fn) {
+    const db = await photoDb();
+    const tx = db.transaction(stores, mode);
+    const done = new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
+    const out = await fn(...stores.map((s) => tx.objectStore(s)));
+    await done;
+    return out;
+  }
+  const photosOn = async (id, date) => (await photoTx(["photos"], "readonly", (p) => idbReq(p.index("cd").getAll(IDBKeyRange.only([id, date]))))).sort((a, b) => String(a.added).localeCompare(String(b.added)) || a.id.localeCompare(b.id));
+  const photoPut = (rec) => photoTx(["photos"], "readwrite", (p) => idbReq(p.put(rec)));
+  const photoDelete = (id) => photoTx(["photos"], "readwrite", (p) => idbReq(p.delete(id)));
+  const photoHide = (id) => photoTx(["photos", "hidden"], "readwrite", async (p, h) => { await idbReq(h.put({ id })); await idbReq(p.delete(id)); });
+  const photoKnownIds = () => photoTx(["photos", "hidden"], "readonly", async (p, h) => ({ have: new Set(await idbReq(p.getAllKeys())), hidden: new Set(await idbReq(h.getAllKeys())) }));
+  const photoAllOf = (id) => photoTx(["photos"], "readonly", async (p) => (await idbReq(p.getAll())).filter((r) => r.cal === id));
+  let photoDays = {};   // { calId: Set(date) } for the little marker on the month grid (keys only: no pictures are loaded for this)
+  async function refreshPhotoDays() {
+    try {
+      const next = {};
+      await photoTx(["photos"], "readonly", (p) => new Promise((res, rej) => {
+        const req = p.index("cd").openKeyCursor();
+        req.onsuccess = () => { const c = req.result; if (!c) { res(); return; } (next[c.key[0]] = next[c.key[0]] || new Set()).add(c.key[1]); c.continue(); };
+        req.onerror = () => rej(req.error);
+      }));
+      const same = OWNER_IDS.every((id) => [...(next[id] || [])].sort().join() === [...(photoDays[id] || [])].sort().join());
+      photoDays = next;
+      if (!same) render();
+    } catch { /* no IndexedDB here: no marker, no photos */ }
+  }
+  const hasPhoto = (key) => (cal === "all" ? OWNER_IDS.some((id) => photoDays[id] && photoDays[id].has(key)) : !!(photoDays[cal] && photoDays[cal].has(key)));
+  const bufToB64 = (buf) => { const b = new Uint8Array(buf); let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+  const b64ToBuf = (str) => { const s = atob(str.replace(/\s/g, "")), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b.buffer; };
+  // shrink to at most PHOTO_MAX_EDGE on the long side, JPEG ~0.8, upright (the phone's rotation flag applied)
+  async function downscalePhoto(file) {
+    let src, w, h, revoke = null;
+    try { src = await createImageBitmap(file, { imageOrientation: "from-image" }); w = src.width; h = src.height; }
+    catch {
+      const url = URL.createObjectURL(file); revoke = url;
+      src = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("decode")); im.src = url; });
+      w = src.naturalWidth; h = src.naturalHeight;
+    }
+    if (!w || !h) throw new Error("empty");
+    const k = Math.min(1, PHOTO_MAX_EDGE / Math.max(w, h)), cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+    const canvas = document.createElement("canvas"); canvas.width = cw; canvas.height = ch;
+    const ctx = canvas.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cw, ch); ctx.drawImage(src, 0, 0, cw, ch);
+    if (src.close) src.close();
+    if (revoke) URL.revokeObjectURL(revoke);
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", PHOTO_QUALITY));
+    if (!blob) throw new Error("encode");
+    return { buf: await blob.arrayBuffer(), type: "image/jpeg", w: cw, h: ch };
+  }
+  let photoCal = null, photoKey = null, photoToken = 0, photoUrls = [], photoShown = [], viewing = null;
+  const photoSayStatus = (msg, isErr) => { photoStatus.hidden = !msg; photoStatus.textContent = msg || ""; photoStatus.classList.toggle("error", !!isErr); };
+  function revokePhotoUrls() { photoUrls.forEach((u) => URL.revokeObjectURL(u)); photoUrls = []; }
+  function renderPhotoThumbs(list) {
+    revokePhotoUrls(); photoShown = list; photoThumbs.innerHTML = "";
+    list.forEach((rec, i) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = "photo-thumb"; b.dataset.id = rec.id;
+      b.setAttribute("aria-label", `Photo ${i + 1} of ${list.length}${rec.source === "biddi" ? ", from Biddi" : ""}. Tap to open.`);
+      const img = document.createElement("img"); img.alt = "";
+      const url = URL.createObjectURL(new Blob([rec.buf], { type: rec.type || "image/jpeg" })); photoUrls.push(url); img.src = url;
+      b.appendChild(img);
+      if (rec.source === "biddi") { const t = document.createElement("span"); t.className = "from-biddi"; t.textContent = "Biddi"; b.appendChild(t); }
+      b.addEventListener("click", () => openPhotoViewer(rec));
+      photoThumbs.appendChild(b);
+    });
+  }
+  async function loadPhotosIntoBox(id, key) {
+    const token = ++photoToken;
+    photoCal = id; photoKey = key; photoSayStatus(""); renderPhotoThumbs([]);
+    photoAddBtn.hidden = !window.indexedDB;
+    if (!window.indexedDB) { photoSayStatus("Photos can't be kept in this browser.", true); return; }
+    try { const list = await photosOn(id, key); if (token === photoToken) renderPhotoThumbs(list); } catch { if (token === photoToken) photoSayStatus("Couldn't open your photos just now.", true); }
+  }
+  async function reloadPhotoBox() { if (photoCal && photoKey && !overlay.hidden && activeSheet === "note") await loadPhotosIntoBox(photoCal, photoKey); }
+  photoAddBtn.addEventListener("click", () => { photoInput.value = ""; photoInput.click(); });
+  photoInput.addEventListener("change", async () => {
+    const files = [...(photoInput.files || [])].slice(0, 12), id = photoCal, key = photoKey;
+    photoInput.value = "";
+    if (!files.length || !id || !key) return;
+    let added = 0, failed = 0;
+    for (let i = 0; i < files.length; i++) {
+      photoSayStatus(files.length > 1 ? `Adding photo ${i + 1} of ${files.length}…` : "Adding photo…");
+      try {
+        if ((await photosOn(id, key)).length >= PHOTO_MAX_PER_DAY) { photoSayStatus("That's plenty of photos for one day.", true); failed = -1; break; }
+        const s = await downscalePhoto(files[i]);
+        await photoPut({ id: "p" + newId(), cal: id, date: key, source: "phone", caption: "", added: nowIso(), type: s.type, buf: s.buf });
+        added++;
+      } catch { failed++; }
+    }
+    if (photoCal === id && photoKey === key) await reloadPhotoBox();
+    refreshPhotoDays();
+    if (failed > 0) photoSayStatus(added ? "Added what I could. One or more photos couldn't be read." : "Couldn't add that photo. Try a different one.", true);
+    else if (failed === 0) photoSayStatus(added === 1 ? "Photo added." : `${added} photos added.`);
+  });
+  let photoViewUrl = null;
+  function openPhotoViewer(rec) {
+    viewing = rec;
+    if (photoViewUrl) URL.revokeObjectURL(photoViewUrl);
+    photoViewUrl = URL.createObjectURL(new Blob([rec.buf], { type: rec.type || "image/jpeg" }));
+    photoViewImg.src = photoViewUrl;
+    const when = rec.added ? formatLongDate(new Date(rec.added)) : "";
+    photoMeta.textContent = rec.source === "biddi" ? ("From Biddi" + (rec.caption ? ": " + rec.caption : "")) : (rec.caption || (when ? "Added " + when : ""));
+    photoRemoveBtn.textContent = rec.source === "biddi" ? "Remove from my phone" : "Remove photo";
+    photoConfirm.hidden = true; photoViewActions.hidden = false;
+    photoViewer.hidden = false;
+    photoCloseBtn.focus();
+  }
+  function closePhotoViewer() {
+    if (photoViewer.hidden) return;
+    photoViewer.hidden = true; viewing = null; photoViewImg.removeAttribute("src");
+    if (photoViewUrl) { URL.revokeObjectURL(photoViewUrl); photoViewUrl = null; }
+    const back = photoThumbs.querySelector(".photo-thumb"); if (back && !overlay.hidden) back.focus();
+  }
+  photoCloseBtn.addEventListener("click", closePhotoViewer);
+  photoRemoveBtn.addEventListener("click", () => {
+    if (!viewing) return;
+    photoConfirmMsg.textContent = viewing.source === "biddi" ? "Remove this picture from your phone? It won't come back." : "Remove this photo? This can't be undone.";
+    photoConfirm.hidden = false; photoViewActions.hidden = true; photoConfirmNo.focus();
+  });
+  photoConfirmNo.addEventListener("click", () => { photoConfirm.hidden = true; photoViewActions.hidden = false; photoRemoveBtn.focus(); });
+  photoConfirmYes.addEventListener("click", async () => {
+    const rec = viewing; if (!rec) return;
+    try { if (rec.source === "biddi") await photoHide(rec.id); else await photoDelete(rec.id); } catch { photoSayStatus("Couldn't remove that photo.", true); }
+    closePhotoViewer();
+    await reloadPhotoBox();
+    refreshPhotoDays();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !photoViewer.hidden) { e.preventDefault(); e.stopPropagation(); closePhotoViewer(); } }, true);
+
   /* --- one-tap "Speak a note" --- */
   let speaking = false, speakCtl = null, speakStopping = false, speakHeard = "";
   function setSpeakUi(state, heard) { // false | "starting" | "listening"
@@ -749,6 +903,7 @@
     document.body.classList.add("sheet-open");
   }
   function closeOverlay() {
+    closePhotoViewer(); photoToken++; revokePhotoUrls();
     stopDiaryMic(true);
     flushDiary();                                      // whatever is in the diary box is saved before the sheet goes
     stopMic(true);
@@ -781,6 +936,7 @@
     noteInput.value = loadNotes(sheetCal)[key] || "";
     stopDiaryMic(true);
     loadDiaryIntoBox(sheetCal, key);
+    loadPhotosIntoBox(sheetCal, key);
     setMicUi(false);
     if (speechSupported()) { micBtn.hidden = false; setMicStatus(""); }
     else { micBtn.hidden = true; setMicStatus(UNSUPPORTED); }
@@ -1438,15 +1594,19 @@
     showSheet("backup");
     exportBtn.focus();
   }
-  function buildBackup() { // format 4: all three calendars, each with its notes, multi-day links (spans) and repeating notes
+  async function buildBackup() { // format 4: all three calendars, each with its notes, multi-day links (spans) and repeating notes
     const calendars = {};
-    CALS.forEach((c) => {
+    for (const c of CALS) {
       const model = loadModel(c.id), notes = {};
       Object.keys(L.liveNotes(model)).forEach((k) => { notes[k] = { text: model[k].text, updated: model[k].updated }; });
       calendars[c.id] = { name: c.name, notes, spans: loadSpans(c.id), repeats: loadRepeats(c.id) };
       const diary = loadDiary(c.id);
       if (Object.keys(diary).length) calendars[c.id].diary = diary;   // optional: older backups have none, older apps ignore it
-    });
+      try {   // photos (phone ones and Biddi's) as base64, only when there are some: older apps simply ignore the field
+        const ph = (await photoAllOf(c.id)).map((r) => ({ id: r.id, date: r.date, source: r.source, caption: r.caption || "", added: r.added || "", type: r.type || "image/jpeg", data: bufToB64(r.buf) }));
+        if (ph.length) calendars[c.id].photos = ph;
+      } catch { /* no IndexedDB: no photos to include */ }
+    }
     return { app: L.APP_NAME, format: 4, exported: dateKey(now()), updated: nowIso(), calendars };
   }
   const backupFilename = () => `leahs-calendar-backup-${dateKey(now())}.json`;
@@ -1458,7 +1618,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
   async function saveBackup() {
-    const file = new File([JSON.stringify(buildBackup(), null, 2)], backupFilename(), { type: "application/json" });
+    const file = new File([JSON.stringify(await buildBackup(), null, 2)], backupFilename(), { type: "application/json" });
     const shareData = { files: [file], title: "Leah's Calendar backup" };
     if (navigator.canShare && navigator.canShare(shareData)) {
       try { await navigator.share(shareData); return; }
@@ -1487,7 +1647,7 @@
         byCal[id] = liveTextMap(parsed.notes);
         const sp = L.cleanMap(cs[id].spans, L.cleanSpan), rp = L.cleanMap(cs[id].repeats, L.cleanRule);
         if (sp.error || rp.error) return { error: BACKUP_ERROR };
-        extras[id] = { spans: sp.map, repeats: rp.map, diary: cs[id].diary === undefined ? null : cleanDiary(cs[id].diary) };   // null = this backup has no diary section
+        extras[id] = { spans: sp.map, repeats: rp.map, diary: cs[id].diary === undefined ? null : cleanDiary(cs[id].diary), photos: cs[id].photos === undefined ? null : cleanPhotos(cs[id].photos) };   // null = this backup has no diary section
       }
       if (!Object.keys(byCal).length) return { error: BACKUP_ERROR };
       return { byCal, extras, legacy: false };
@@ -1495,6 +1655,25 @@
     const parsed = L.parseDoc(data, nowIso());
     if (parsed.error) return { error: BACKUP_ERROR };
     return { byCal: { leah: liveTextMap(parsed.notes) }, legacy: true };
+  }
+  const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+  function cleanPhotoEntry(x) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+    if (!/^[A-Za-z0-9_-]{1,60}$/.test(x.id || "") || !L.DATE_KEY.test(x.date || "") || typeof x.data !== "string" || !x.data || x.data.length > PHOTO_MAX_BYTES * 1.4) return null;
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(x.data)) return null;
+    return { id: x.id, date: x.date, source: x.source === "biddi" ? "biddi" : "phone", caption: typeof x.caption === "string" ? x.caption.slice(0, 300) : "", added: typeof x.added === "string" && !isNaN(Date.parse(x.added)) ? x.added : "", type: PHOTO_TYPES.includes(x.type) ? x.type : "image/jpeg", data: x.data };
+  }
+  const cleanPhotos = (raw) => (Array.isArray(raw) ? raw.map(cleanPhotoEntry).filter(Boolean) : []);
+  async function applyPhotos(id, list, mode) {
+    try {
+      if (mode === "replace") for (const r of await photoAllOf(id)) await photoDelete(r.id);
+      const { have } = await photoKnownIds();
+      for (const p of list) {
+        if (mode !== "replace" && have.has(p.id)) continue;
+        await photoPut({ id: p.id, cal: id, date: p.date, source: p.source, caption: p.caption, added: p.added || nowIso(), type: p.type, buf: b64ToBuf(p.data) });
+      }
+    } catch { /* photos couldn't be stored: the notes are already restored */ }
+    refreshPhotoDays(); reloadPhotoBox();
   }
   function showBackupError(message) {
     pendingImport = null;
@@ -1511,6 +1690,8 @@
     const reps = importCals().reduce((t, c) => t + Object.keys(((imp.extras || {})[c.id] || {}).repeats || {}).length, 0);
     if (reps) msg += reps === 1 ? " It also has 1 repeating note." : ` It also has ${reps} repeating notes.`;
     const dia = importCals().reduce((t, c) => t + Object.keys(((imp.extras || {})[c.id] || {}).diary || {}).length, 0);
+    const pho = importCals().reduce((t, c) => t + (((imp.extras || {})[c.id] || {}).photos || []).length, 0);
+    if (pho) msg += pho === 1 ? " It also has 1 photo." : ` It also has ${pho} photos.`;
     if (dia) msg += dia === 1 ? " It also has 1 diary entry." : ` It also has ${dia} diary entries.`;
     if (imp.legacy) msg += " It is an older backup, so it goes into Leah's calendar.";
     else msg += " " + counts.map((x) => `${x.c.name}: ${x.n}`).join(", ") + ".";
@@ -1541,6 +1722,7 @@
       if (ex.diary) {   // diary: Replace takes the backup's; Merge keeps both (newer wins per day). A backup with no diary section leaves the diary alone.
         saveDiary(c.id, mode === "replace" ? ex.diary : L.mergeById(loadDiary(c.id), ex.diary));
       }
+      if (ex.photos) applyPhotos(c.id, ex.photos, mode);   // photos: Replace takes the backup's, Merge adds the ones not here yet; none in the backup = leave them alone
     });
     pendingImport = null;
     closeOverlay(); render(); backupBtn.focus();
@@ -1607,7 +1789,50 @@
     syncLast.hidden = !st.lastSynced;
     syncLast.textContent = st.lastSynced ? `Last synced: ${formatWhen(st.lastSynced)}` : "";
   }
-  async function syncAll() { for (const id of OWNER_IDS) await clients[id].sync(); }   // one after the other: gentle on the phone and on GitHub
+  /* Pictures Biddi attached: listed in images/<calendar>/index.json in the private repo (separate from the notes files, so no app version can
+     ever overwrite them). Downloaded with the same key, kept in IndexedDB. Leah's own photos are never uploaded. */
+  const IMG_FILE_RE = (id) => new RegExp("^images/" + id + "/[A-Za-z0-9._-]{1,120}\\.jpe?g$", "i");
+  function cleanImageIndex(doc, id) {
+    const src = doc && typeof doc === "object" && doc.images && typeof doc.images === "object" && !Array.isArray(doc.images) ? doc.images : {};
+    const out = [];
+    Object.keys(src).slice(0, 200).forEach((k) => {
+      const e = src[k];
+      if (!/^[A-Za-z0-9_-]{1,40}$/.test(k) || !e || typeof e !== "object") return;
+      if (!L.DATE_KEY.test(e.date || "") || typeof e.file !== "string" || !IMG_FILE_RE(id).test(e.file) || e.file.includes("..")) return;
+      out.push({ id: k, date: e.date, file: e.file, caption: typeof e.caption === "string" ? e.caption.slice(0, 300) : "", added: typeof e.added === "string" && !isNaN(Date.parse(e.added)) ? e.added : "" });
+    });
+    return out;
+  }
+  async function syncImages(id) {
+    const c = getCfg();
+    if (!c || !c.token || !L.validRepo(c.repo || "") || !window.indexedDB) return;
+    const hdr = (raw) => ({ Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", Authorization: "Bearer " + c.token, "X-GitHub-Api-Version": "2022-11-28" });
+    const url = (p) => "https://api.github.com/repos/" + c.repo + "/contents/" + p.split("/").map(encodeURIComponent).join("/");
+    let res;
+    try { res = await window.fetch(url("images/" + id + "/index.json"), { method: "GET", headers: hdr(false), cache: "no-store" }); } catch { return; }
+    if (!res || !res.ok) return;                               // none yet (404) or a hiccup: leave everything as it is
+    let doc;
+    try { const body = await res.json(); doc = JSON.parse(L.b64decode(body.content || "")); } catch { return; }
+    const entries = cleanImageIndex(doc, id);
+    const { have, hidden } = await photoKnownIds();
+    const prefix = "b-" + id + "-", listed = new Set(entries.map((e) => prefix + e.id));
+    let changed = false;
+    for (const k of have) if (k.startsWith(prefix) && !listed.has(k)) { await photoDelete(k); changed = true; }   // Biddi took it off the list
+    for (const e of entries) {
+      const lid = prefix + e.id;
+      if (have.has(lid) || hidden.has(lid)) continue;
+      try {
+        const r = await window.fetch(url(e.file), { method: "GET", headers: hdr(true), cache: "no-store" });
+        if (!r.ok) continue;
+        const buf = await r.arrayBuffer();
+        if (!buf.byteLength || buf.byteLength > PHOTO_MAX_BYTES) continue;
+        await photoPut({ id: lid, cal: id, date: e.date, source: "biddi", caption: e.caption, added: e.added || nowIso(), type: "image/jpeg", buf });
+        changed = true;
+      } catch { /* try again next time */ }
+    }
+    if (changed) { refreshPhotoDays(); reloadPhotoBox(); }
+  }
+  async function syncAll() { for (const id of OWNER_IDS) { await clients[id].sync(); try { await syncImages(id); } catch { /* pictures are best effort */ } } }   // one after the other: gentle on the phone and on GitHub
   const runSync = () => (syncOn() ? syncAll() : Promise.resolve());
   let pushTimer = null;
   function queueSync(id = "leah") {
@@ -1768,5 +1993,6 @@
   loadModel("leah"); // runs the one-time v1 -> v2 migration for Leah's notes before the first render
   goToToday();
   refreshSyncUi();
+  refreshPhotoDays();
   if (syncOn()) { runSync(); startPolling(); }
 })();

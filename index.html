@@ -88,6 +88,13 @@
         </div>
         <p id="diaryMicStatus" class="mic-status" aria-live="polite" hidden></p>
       </div>
+      <div id="photoBox" class="photo-box">
+        <p class="photo-label">Photos</p>
+        <div id="photoThumbs" class="photo-thumbs"></div>
+        <button type="button" id="photoAddBtn" class="photo-add"><span class="pb-ico" aria-hidden="true">📷</span><span>Add photo</span></button>
+        <input type="file" id="photoInput" accept="image/*" multiple hidden>
+        <p id="photoStatus" class="photo-status" aria-live="polite" hidden></p>
+      </div>
       <p id="modeBanner" class="mode-banner" hidden></p>
       <div id="seriesBox" class="series-box" hidden>
         <p class="series-lead">Repeating on this day</p>
@@ -255,6 +262,17 @@
     <span id="toastMsg"></span>
     <button type="button" id="toastUndo" class="toast-undo" hidden>Undo</button>
   </div>
+  <div id="photoViewer" class="photo-viewer" role="dialog" aria-modal="true" aria-label="Photo" hidden>
+    <div class="pv-bar"><button type="button" id="photoCloseBtn" class="pv-btn">Close</button><span id="photoMeta" class="pv-meta"></span></div>
+    <div class="pv-stage"><img id="photoViewImg" alt="Photo"></div>
+    <div id="photoConfirm" class="pv-confirm" hidden>
+      <p id="photoConfirmMsg"></p>
+      <button type="button" id="photoConfirmYes" class="pv-btn danger">Yes, remove</button>
+      <button type="button" id="photoConfirmNo" class="pv-btn">Keep it</button>
+    </div>
+    <div id="photoViewActions" class="pv-actions"><button type="button" id="photoRemoveBtn" class="pv-btn danger">Remove photo</button></div>
+  </div>
+
   <script src="lib.js"></script>
   <script src="app.js"></script>
 </body>
