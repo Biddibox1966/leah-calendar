@@ -913,3 +913,13 @@ body.sheet-open { overflow: hidden; }
 
 /* while a sheet is open a toast sits at the TOP, so it never covers the sheet's buttons (Save, Clear, the "just this day?" question) */
 body.sheet-open .toast:not(.top) { bottom: auto; top: calc(14px + var(--safe-top)); animation: toastInTop 0.2s ease-out; }
+
+/* v11: Sync with Biddi sheet */
+.sync-steps { margin: 0 4px 12px 22px; padding: 0; font-size: 0.95rem; line-height: 1.45; color: var(--ink, #1d2440); }
+.sync-steps li { margin: 0 0 4px; }
+.btn.sync-paste { width: 100%; min-height: 56px; font-size: 1.1rem; }
+.sync-key { margin-top: 12px; }
+.sync-more { margin-top: 14px; padding: 8px 10px; border-radius: 16px; background: rgba(var(--brand-rgb), 0.06); }
+.sync-more summary { min-height: 44px; display: flex; align-items: center; font-size: 0.9rem; font-weight: 700; color: var(--muted); cursor: pointer; }
+.sync-more .btn { width: 100%; }
+

@@ -165,6 +165,33 @@
     return { date: date, note: note, matched: s.slice(0, len) };
   }
 
+  // Free-form entry: "[date] whatever she says". Same as parseDatePhrase, and if no date is said, a well-known day at the
+  // start ("New Year's Eve, fireworks ...") picks the date. The day's name stays in the note, because it is part of the event.
+  // Bare "Christmas" is NOT a date (so "Christmas lights on Friday" still goes to Friday or the chosen day).
+  var HOLIDAYS = [
+    [/^new\s+year'?s\s+eve\b/i, 12, 31], [/^new\s+year'?s(?:\s+day)?\b/i, 1, 1], [/^christmas\s+eve\b/i, 12, 24],
+    [/^christmas\s+day\b/i, 12, 25], [/^boxing\s+day\b/i, 12, 26], [/^australia\s+day\b/i, 1, 26], [/^anzac\s+day\b/i, 4, 25],
+    [/^valentine'?s(?:\s+day)?\b/i, 2, 14], [/^hallowe'?en\b/i, 10, 31]
+  ];
+  function parseEntry(input, today) {
+    var p = parseDatePhrase(input, today);
+    if (p.date) return p;
+    var t = String(p.note || '').replace(/^on\s+/i, '').trim();
+    for (var i = 0; i < HOLIDAYS.length; i++) {
+      var m = HOLIDAYS[i][0].exec(t);
+      if (m) return { date: resolveNoYear(today, HOLIDAYS[i][1], HOLIDAYS[i][2]), note: t, matched: m[0], holiday: true };
+    }
+    return p;
+  }
+  // Which online file holds which calendar: Leah keeps the original notes.json; Dave and Naomi get notes-dave.json / notes-naomi.json beside it.
+  var SYNC_CALS = ['leah', 'dave', 'naomi'];
+  function calendarPath(base, id) {
+    base = base || 'notes.json';
+    if (!id || id === 'leah') return base;
+    if (SYNC_CALS.indexOf(id) < 0) throw new Error('unknown calendar ' + id);
+    return /\.json$/i.test(base) ? base.replace(/\.json$/i, '-' + id + '.json') : base + '-' + id;
+  }
+
   /* ---------- notes model: { 'YYYY-MM-DD': { text, updated (ISO), deleted? } } ---------- */
   function normalizeEntry(e) {
     var out = { text: e.deleted ? '' : String(e.text == null ? '' : e.text), updated: e.updated };
@@ -450,7 +477,7 @@
      Monthly keeps the start's day of the month, or the month's last day when the month is shorter (31st -> 30 Apr, 28/29 Feb).
      Yearly on 29 Feb falls on 28 Feb in other years. "After N times" counts every occurrence, including ones skipped. */
   var FREQS = ['daily', 'weekly', 'fortnightly', 'monthly', 'yearly', 'days', 'weeks'];
-  var MAX_EVERY = 365, MAX_COUNT = 999, MAX_TEXT = 280;
+  var MAX_EVERY = 365, MAX_COUNT = 999, MAX_TEXT = 1000;
   function stepOf(rule) {
     var n = Math.max(1, Math.min(MAX_EVERY, Math.floor(Number(rule.every) || 1)));
     switch (rule.freq) {
@@ -600,7 +627,7 @@
     noteLines: noteLines, findBlock: findBlock, replaceBlock: replaceBlock, removeBlock: removeBlock, spanIndex: spanIndex, MAX_SPAN_DAYS: MAX_SPAN_DAYS,
     FREQS: FREQS, nthDate: nthDate, occurrenceIndex: occurrenceIndex, occursOn: occursOn, occurrencesBetween: occurrencesBetween,
     lastDate: lastDate, describeRule: describeRule, cleanRule: cleanRule, cleanSpan: cleanSpan, cleanMap: cleanMap, mergeById: mergeById,
-    parseDatePhrase: parseDatePhrase,
+    parseDatePhrase: parseDatePhrase, parseEntry: parseEntry, calendarPath: calendarPath, SYNC_CALS: SYNC_CALS, MAX_TEXT: MAX_TEXT,
     selectionText: selectionText, appendSnippet: appendSnippet, mergeDayLines: mergeDayLines, normLine: normLine,
     mergeModels: mergeModels, sameModel: sameModel, liveNotes: liveNotes, migrateV1: migrateV1,
     buildDoc: buildDoc, parseDoc: parseDoc, normalizeEntry: normalizeEntry,

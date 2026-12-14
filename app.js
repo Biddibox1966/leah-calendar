@@ -23,9 +23,9 @@
   const BACKUP_ERROR = "This file isn't a valid Leah's Calendar backup. Nothing was changed.";
   const TOAST_MS = 6000;
   const SYNC_POLL_MS = 60000;
-  // Sync is built but switched OFF for now (Leah chose to wait a week). While false: no Sync button, no network calls.
-  // To turn it on: set this to true.
-  const SYNC_ENABLED = window.__TEST_SYNC_ENABLED === true || false;
+  // v11: the Sync button is shown, but NOTHING syncs and no network call is made until Leah saves a key on her phone (syncOn() needs a key).
+  // Tests can switch the whole feature off with window.__TEST_SYNC_ENABLED = false.
+  const SYNC_ENABLED = window.__TEST_SYNC_ENABLED !== false;
 
   const $ = (id) => document.getElementById(id);
   const calName = $("calName"), sheetOwner = $("sheetOwner"), quickTitle = $("quickTitle");
@@ -43,6 +43,7 @@
   const replaceYesBtn = $("replaceYesBtn"), replaceNoBtn = $("replaceNoBtn"), importFile = $("importFile");
   const syncSheet = $("syncSheet"), syncToken = $("syncToken"), syncRepo = $("syncRepo"), syncPath = $("syncPath");
   const syncStatus = $("syncStatus"), syncLast = $("syncLast");
+  const syncSteps = $("syncSteps"), syncPasteBtn = $("syncPasteBtn");
   const syncSaveBtn = $("syncSaveBtn"), syncTestBtn = $("syncTestBtn"), syncCloseBtn = $("syncCloseBtn"), syncOffBtn = $("syncOffBtn");
   const allSheet = $("allSheet"), allTitle = $("allTitle"), allList = $("allList"), allEmpty = $("allEmpty"), allTip = $("allTip"), allEditBtns = $("allEditBtns"), allCloseBtn = $("allCloseBtn");
   const quickWho = $("quickWho");
@@ -111,7 +112,7 @@
     const t = String(text || "").trim();
     model[key] = t ? { text: t, updated: stamp() } : { text: "", updated: stamp(), deleted: true };
   }
-  function saveModelFromEdit(model, id = cal) { writeModel(model, id); if (id === "leah") queueSync(); }
+  function saveModelFromEdit(model, id = cal) { writeModel(model, id); queueSync(id); }
   const previewText = (t) => String(t || "").replace(/\s+/g, " ").trim();
 
   /* ---------- multi-day notes (spans) and repeating notes (rules): each calendar has its own, in their own keys ---------- */
@@ -522,7 +523,7 @@
     speakLabel.textContent = state === "starting" ? "Starting…" : state === "stopping" ? "Saving what I heard…" : state ? "Listening… tap to stop" : "Speak a note";
     if (state === "starting") speakCaption.textContent = "Starting the microphone…";
     else if (state === "stopping") speakCaption.textContent = heard ? `“${heard}”` : "Finishing up…";
-    else if (state) speakCaption.textContent = heard ? `“${heard}”` : "Say something like “Friday, dentist at ten”";
+    else if (state) speakCaption.textContent = heard ? `“${heard}”` : "Say the day, then what’s on, like “New Year’s Eve, fireworks”";
     else updateSpeakCaption();
   }
   const ucFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
@@ -532,11 +533,11 @@
   function addSpokenNote(text, id = cal) {
     if (!calById(id)) return { ok: false, error: "Choose whose calendar this note is for." };
     const today = dateKey(now());
-    const parsed = L.parseDatePhrase(text, today);
+    const parsed = L.parseEntry(text, today);
     const key = parsed.date || chosenKey;
     const note = ucFirst(parsed.note);
     if (!note) {
-      return { ok: false, error: parsed.date ? `I caught the date (${shortDate(key)}) but no note. Try “Friday, dentist at ten”.` : SPEECH_ERRORS["no-speech"] };
+      return { ok: false, error: parsed.date ? `I caught the date (${shortDate(key)}) but nothing else. Say the day, then what’s on, like “Friday, lunch with Naomi”.` : SPEECH_ERRORS["no-speech"] };
     }
     const model = loadModel(id);
     const prev = model[key] && !model[key].deleted ? model[key].text : "";
@@ -557,7 +558,7 @@
 
   /* --- quick entry sheet: type, or dictate with the keyboard's own mic key (always works on iPhone) --- */
   function updateQuickTarget() {
-    const p = L.parseDatePhrase(quickInput.value, dateKey(now()));
+    const p = L.parseEntry(quickInput.value, dateKey(now()));
     quickTarget.innerHTML = "";
     quickTarget.append("Goes to ");
     const b = document.createElement("strong");
@@ -909,7 +910,7 @@
       if (!text) { sheetMsg("Type the note first, then choose how it repeats."); return; }
       const r = ruleFromPlan(key, text);
       if (r.error) { sheetMsg(r.error); return; }
-      if (text.length > 280) { sheetMsg("This note is too long to repeat (280 characters at most)."); return; }   // the series keeps the words exactly
+      if (text.length > L.MAX_TEXT) { sheetMsg(`This note is too long to repeat (${L.MAX_TEXT} characters at most).`); return; }   // the series keeps the words exactly
       r.updated = stamp();
       const rules = loadRepeats(id); rules[newId()] = r; saveRepeats(id, rules);
       if (stored) { setNoteText(model, key, ""); saveModelFromEdit(model, id); }   // the whole note is now the series: it shows on this day as the first of it
@@ -1431,24 +1432,31 @@
     showRestoreChoices(parsed);
   }
 
-  /* ---------- sync ---------- */
+  /* ---------- sync: a private online copy that also lets Biddi add notes ----------
+     Each calendar has its own online file (Leah: notes.json, Dave: notes-dave.json, Naomi: notes-naomi.json) in the
+     same private repo. NOTHING is sent anywhere until a key has been saved on this phone. */
   const getCfg = () => readJson(CFG_KEY);
-  const getSyncState = () => readJson(STATE_KEY) || {};
-  function setSyncState(patch) {
-    localStorage.setItem(STATE_KEY, JSON.stringify(Object.assign(getSyncState(), patch)));
+  const stateKey = (id) => (id === "leah" ? STATE_KEY : `${STATE_KEY}:${id}`);
+  const getSyncState = (id = "leah") => readJson(stateKey(id)) || {};
+  function setSyncState(patch, id = "leah") {
+    localStorage.setItem(stateKey(id), JSON.stringify(Object.assign(getSyncState(id), patch)));
     refreshSyncUi();
   }
   const syncOn = () => { if (!SYNC_ENABLED) return false; const c = getCfg(); return !!(c && c.enabled && c.token); };
-  const client = L.createSyncClient({
-    fetch: (...a) => window.fetch(...a),
-    getConfig: getCfg,
-    getModel: () => loadModel("leah"),                       // sync covers Leah's calendar only
-    setModel: (m) => { writeModel(m, "leah"); if (cal === "leah" || cal === "all") render(); },
-    getState: getSyncState,
-    setState: setSyncState,
-    nowIso,
-    isOnline: () => navigator.onLine !== false
+  const clients = {};
+  OWNER_IDS.forEach((id) => {
+    clients[id] = L.createSyncClient({
+      fetch: (...a) => window.fetch(...a),
+      getConfig: () => { const c = getCfg(); return c ? Object.assign({}, c, { path: L.calendarPath(c.path || DEFAULT_PATH, id) }) : c; },
+      getModel: () => loadModel(id),
+      setModel: (m) => { writeModel(m, id); if (cal === id || cal === "all") render(); },
+      getState: () => getSyncState(id),
+      setState: (p) => setSyncState(p, id),
+      nowIso,
+      isOnline: () => navigator.onLine !== false
+    });
   });
+  const client = clients.leah;   // "Test connection" checks the repo and Leah's file
 
   function formatWhen(iso) {
     const d = new Date(iso);
@@ -1457,21 +1465,30 @@
     return `${WD_SHORT[(d.getDay() + 6) % 7]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}, ${((h + 11) % 12) + 1}:${m} ${h < 12 ? "am" : "pm"}`;
   }
   function refreshSyncUi() {
-    const on = syncOn(), st = getSyncState();
+    const on = syncOn();
     syncBtn.classList.toggle("on", on);
+    syncSteps.hidden = on;
+    syncPasteBtn.textContent = on ? "Paste a new key" : "Paste key";
+    syncOffBtn.hidden = !on;
     if (!on) { syncStatus.textContent = "Sync is off. Your notes stay on this phone."; syncStatus.className = "sync-status"; syncLast.hidden = true; return; }
-    let msg = st.message || "Sync is on.";
-    if (st.status === "ok" && st.dirty) msg = "Waiting to sync…";
+    const states = OWNER_IDS.map((id) => [id, getSyncState(id)]);
+    const bad = states.find(([, s]) => s.status === "error") || states.find(([, s]) => s.status === "offline");
+    const st = getSyncState("leah");
+    let msg;
+    if (bad) msg = (bad[1].message || "Couldn't sync.") + (bad[1].status === "error" && bad[0] !== "leah" ? ` (${calById(bad[0]).possessive})` : "");
+    else if (states.some(([, s]) => s.status === "syncing")) msg = "Syncing…";
+    else { msg = st.message || "Sync is on."; if (st.status === "ok" && states.some(([, s]) => s.dirty)) msg = "Waiting to sync…"; }
     syncStatus.textContent = msg;
-    syncStatus.className = "sync-status" + (st.status === "error" ? " error" : "");
+    syncStatus.className = "sync-status" + (bad && bad[1].status === "error" ? " error" : "");
     syncLast.hidden = !st.lastSynced;
     syncLast.textContent = st.lastSynced ? `Last synced: ${formatWhen(st.lastSynced)}` : "";
   }
-  const runSync = () => (syncOn() ? client.sync() : Promise.resolve());
+  async function syncAll() { for (const id of OWNER_IDS) await clients[id].sync(); }   // one after the other: gentle on the phone and on GitHub
+  const runSync = () => (syncOn() ? syncAll() : Promise.resolve());
   let pushTimer = null;
-  function queueSync() {
+  function queueSync(id = "leah") {
     if (!syncOn()) return;
-    setSyncState({ dirty: true });
+    setSyncState({ dirty: true }, id);
     clearTimeout(pushTimer);
     pushTimer = setTimeout(runSync, window.__TEST_SYNC_DEBOUNCE_MS != null ? window.__TEST_SYNC_DEBOUNCE_MS : 1500);
   }
@@ -1492,11 +1509,12 @@
     syncRepo.value = c.repo || DEFAULT_REPO;
     syncPath.value = c.path || DEFAULT_PATH;
     syncToken.value = "";
-    syncToken.placeholder = c.token ? "Key saved on this phone (paste to replace)" : "Paste key once";
+    syncToken.placeholder = c.token ? "Key saved on this phone" : "Or press and hold here, then Paste";
     refreshSyncUi();
     showSheet("sync");
-    (c.token ? syncSaveBtn : syncToken).focus();
+    (syncOn() ? syncCloseBtn : syncPasteBtn).focus();
   }
+  const looksLikeKey = (t) => /^(github_pat_|ghp_|gho_|ghu_)[A-Za-z0-9_]{20,}$/.test(t);
   function formConfig(forTest) {
     const stored = getCfg() || {};
     const token = (syncToken.value || "").replace(/\s+/g, "") || stored.token || "";
@@ -1508,17 +1526,28 @@
   }
   function syncMessage(msg, isError) { syncStatus.textContent = msg; syncStatus.className = "sync-status" + (isError ? " error" : ""); }
 
-  syncSaveBtn.addEventListener("click", async () => {
+  async function turnOn() {
     const r = formConfig(false);
     if (r.error) { syncMessage(r.error, true); return; }
     const prev = getCfg() || {};
-    if (prev.repo !== r.cfg.repo || prev.path !== r.cfg.path) setSyncState({ sha: null });
+    if (prev.repo !== r.cfg.repo || prev.path !== r.cfg.path) OWNER_IDS.forEach((id) => setSyncState({ sha: null }, id));
     localStorage.setItem(CFG_KEY, JSON.stringify(r.cfg));
     syncToken.value = "";
-    syncToken.placeholder = "Key saved on this phone (paste to replace)";
+    syncToken.placeholder = "Key saved on this phone";
     syncMessage("Syncing…");
     startPolling();
-    await client.sync();
+    await runSync();
+  }
+  syncSaveBtn.addEventListener("click", turnOn);
+  // One tap for Leah: read the key she copied from her chat, check it looks like a key, and turn sync on.
+  syncPasteBtn.addEventListener("click", async () => {
+    let t = "";
+    try { t = navigator.clipboard && navigator.clipboard.readText ? await navigator.clipboard.readText() : ""; } catch { t = ""; }
+    t = String(t || "").replace(/\s+/g, "");
+    if (!t) { syncMessage("I couldn't read the key. Press and hold in the key box, tap Paste, then tap Turn on.", true); return; }
+    if (!looksLikeKey(t)) { syncMessage("That doesn't look like the key. Copy the key from your chat again, then tap Paste key.", true); return; }
+    syncToken.value = t;
+    await turnOn();
   });
   syncTestBtn.addEventListener("click", async () => {
     const r = formConfig(true);
@@ -1537,9 +1566,9 @@
     stopPolling();
     clearTimeout(pushTimer);
     localStorage.removeItem(CFG_KEY);
-    localStorage.removeItem(STATE_KEY);
+    OWNER_IDS.forEach((id) => localStorage.removeItem(stateKey(id)));
     syncToken.value = "";
-    syncToken.placeholder = "Paste key once";
+    syncToken.placeholder = "Or press and hold here, then Paste";
     refreshSyncUi();
   });
 
