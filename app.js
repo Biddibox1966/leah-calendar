@@ -541,7 +541,7 @@
     micStopping = false;
     const mic = listen({
       onStart: () => { if (!micStopping) setMicUi("listening"); },
-      onText: (text) => { noteInput.value = base + sep + text; },
+      onText: (text) => { noteInput.value = base + sep + text; scheduleNoteDraft(); },
       onEnd: ({ text, errored, code, stopped, sid }) => {
         if (micCtl && micCtl.id !== sid) return;                // an older attempt finishing late must never reset this one
         micCtl = null; micStopping = false;
@@ -583,6 +583,87 @@
   diaryInput.addEventListener("blur", flushDiary);
   window.addEventListener("pagehide", flushDiary);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushDiary(); });
+
+  /* --- v16: the day's note saves by itself when she leaves it without pressing Save --- */
+  // Closing the day sheet any way other than Save or Clear (Cancel, tapping outside it, Escape, going back to the All day sheet),
+  // and the app being hidden or closed (visibilitychange hidden, pagehide, beforeunload), saves what is in the note box onto that
+  // same day of that same calendar: a new entry is added, an edited entry is updated in place, never a second copy.
+  // An empty box never adds or deletes anything here (Clear and an empty Save still remove a note, as before), and an unchanged
+  // box writes nothing. While she types, the words are also kept as a draft on the phone (never synced, never in Backup), so if
+  // iOS kills the app mid-sentence they are put onto the day the next time the app opens.
+  // Save compares with the words that were in the box when the day opened (sheetBaseText), so an automatic save in between
+  // (e.g. the app was hidden) never makes Save think nothing changed on a multi-day or repeating note.
+  const DRAFT_KEY = "leahcal:v2:draft";
+  let sheetBaseText = "";      // the note box's words when this day (or this repeating note) was opened
+  let noteDraftTimer = null;
+  let skipNoteAutoSave = false; // set by Save / Clear: they have already dealt with the box
+  const noteSheetOpen = () => !overlay.hidden && activeSheet === "note" && !!selectedKey && !!calById(sheetCal);
+  const boxBase = () => String(sheetBaseText || "").trim();
+  function readNoteDraft() {
+    const d = readJson(DRAFT_KEY);
+    return d && typeof d === "object" && !Array.isArray(d) && typeof d.text === "string" && typeof d.key === "string" && calById(d.cal) ? d : null;
+  }
+  function dropNoteDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ } }
+  function keepNoteDraft() {   // remember the box as it is now (or forget the draft if it is back to how it was, or empty)
+    clearTimeout(noteDraftTimer); noteDraftTimer = null;
+    if (!noteSheetOpen()) return;
+    const text = noteInput.value.trim();
+    if (!text || text === boxBase()) { dropNoteDraft(); return; }
+    const d = { cal: sheetCal, key: selectedKey, text, base: boxBase(), mode: sheetMode };
+    const prev = readNoteDraft();
+    if (prev && typeof prev.auto === "string") d.auto = prev.auto;   // words an earlier automatic save (app hidden) already put on the day
+    if (sheetMode === "instance" && sheetInst) d.rid = sheetInst.rid;
+    if (sheetSpan) d.span = true;
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch { /* storage full: closing still saves */ }
+  }
+  function scheduleNoteDraft() { keepNoteDraft(); }   // straight away, so even the last word typed is kept
+  // Puts `text` onto the day it belongs to. Returns true if something was written.
+  function storeAutoNote(id, key, text, mode, rid, isSpan) {
+    text = String(text || "").trim().slice(0, L.MAX_TEXT);
+    if (!text || !calById(id) || !key) return false;
+    if (mode === "instance") {          // one day of a repeating note: change just this day, never the whole series
+      const rules = loadRepeats(id), rule = rules[rid], o = rule && L.occursOn(rule, key);
+      if (!o || o.text.trim() === text) return false;
+      rule.exc = rule.exc || {}; rule.exc[key] = { text }; rule.updated = stamp(); rules[rid] = rule;
+      saveRepeats(id, rules);
+      return true;
+    }
+    const model = loadModel(id), stored = model[key] && !model[key].deleted ? model[key].text : "";
+    if (stored.trim() === text) return false;
+    if (isSpan) {                        // one day of a multi-day note: same as Save > "Just this day"
+      setNoteText(model, key, text); saveModelFromEdit(model, id); tidySpans(id);
+      return true;
+    }
+    if (stored && text.length > L.MAX_TEXT) return false;
+    setNoteText(model, key, text);
+    saveModelFromEdit(model, id);
+    return true;
+  }
+  // Saves the open note box if it has new words. The sheet may stay open (app hidden) or be closing.
+  function autoSaveNote(closing) {
+    clearTimeout(noteDraftTimer); noteDraftTimer = null;
+    if (!noteSheetOpen()) return false;
+    const text = noteInput.value.trim();
+    let wrote = false;
+    if (text && text !== boxBase()) wrote = storeAutoNote(sheetCal, selectedKey, text, sheetMode, sheetInst && sheetInst.rid, !!sheetSpan);
+    if (!closing && noteSheetOpen()) {   // still open (the app was hidden): remember what was put on the day, in case she keeps typing and iOS closes the app
+      if (wrote) { try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ cal: sheetCal, key: selectedKey, text, base: boxBase(), auto: text, mode: sheetMode, rid: sheetInst ? sheetInst.rid : undefined, span: !!sheetSpan })); } catch { /* ignore */ } }
+    } else dropNoteDraft();
+    return wrote;
+  }
+  // On opening the app: words kept as a draft but never saved (iOS closed the app while she was typing) go onto their day now.
+  function recoverNoteDraft() {
+    const d = readNoteDraft();
+    dropNoteDraft();
+    if (!d) return;
+    const text = d.text.trim(), base = String(d.base || "").trim();
+    if (!text || text === base) return;
+    let now_;
+    if (d.mode === "instance") { const rule = loadRepeats(d.cal)[d.rid], o = rule && L.occursOn(rule, d.key); now_ = o ? o.text.trim() : null; }
+    else now_ = String(loadNotes(d.cal)[d.key] || "").trim();
+    if (now_ === null || (now_ !== base && now_ !== String(d.auto || "\u0000").trim())) return;   // that day was changed some other way since (e.g. synced): leave it alone
+    storeAutoNote(d.cal, d.key, text, d.mode, d.rid, !!d.span);
+  }
   // dictation into the diary box: the same fixed listen() as everywhere else (fresh recogniser per tap, full release at the end)
   let diaryCtl = null, diaryStopping = false;
   function setDiaryMicUi(state) {
@@ -904,6 +985,8 @@
     document.body.classList.add("sheet-open");
   }
   function closeOverlay() {
+    const autoSaved = !skipNoteAutoSave && autoSaveNote(true);
+    skipNoteAutoSave = false;
     closePhotoViewer(); photoToken++; revokePhotoUrls();
     stopDiaryMic(true);
     flushDiary();                                      // whatever is in the diary box is saved before the sheet goes
@@ -921,6 +1004,7 @@
     reopenAll = null;
     selectedKey = null; activeSheet = null; lastFocus = null;
     if (back) { openAllSheet(back); return; }          // the note editor was opened from the All day sheet: go back to it
+    if (autoSaved) render();
     if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
   }
 
@@ -935,6 +1019,7 @@
     sheetTitle.textContent = formatLongDate(fromKey(key));
     sheetOwner.textContent = calById(sheetCal).possessive;
     noteInput.value = loadNotes(sheetCal)[key] || "";
+    sheetBaseText = noteInput.value;
     stopDiaryMic(true);
     loadDiaryIntoBox(sheetCal, key);
     loadPhotosIntoBox(sheetCal, key);
@@ -1041,8 +1126,9 @@
     const rule = loadRepeats(sheetCal)[rid];
     const o = rule && L.occursOn(rule, selectedKey);
     if (!o) return;
+    autoSaveNote();                      // words typed into the day's own box before tapping Change are kept
     sheetMode = "instance"; sheetInst = { rid }; sheetSpan = null;
-    noteInput.value = o.text;
+    noteInput.value = o.text; sheetBaseText = o.text; dropNoteDraft();
     plan = planFromRule(rule); planOrig = Object.assign({}, plan);
     modeBanner.textContent = `↻ Repeating note. ${L.describeRule(rule)}${o.edited ? ". This day was changed on its own." : "."}`;
     modeBanner.className = "mode-banner rp-banner";
@@ -1153,6 +1239,7 @@
   choiceCancel.addEventListener("click", () => hideChoice(null));
   const sheetMsg = (m) => showToast(m, { top: true, error: true, ms: 7000 });
   function finishSheet(key, msg) {
+    skipNoteAutoSave = true; dropNoteDraft();
     render(); closeOverlay();
     if (msg) showToast(msg);
     const again = document.querySelector(`.day[data-date="${key}"]`);
@@ -1195,7 +1282,7 @@
     // 2. this day is part of a multi-day note
     if (sheetSpan) {
       const { sid, sp } = sheetSpan, spans = loadSpans(id);
-      const textChanged = text !== stored.trim(), daysChanged = plan.days !== sp.days;
+      const textChanged = text !== boxBase(), daysChanged = plan.days !== sp.days;
       let block = sp.text, msg = ""
       if (textChanged) {
         if (!text) return clearSelected();
@@ -1205,7 +1292,7 @@
           setNoteText(model, key, text)
         } else {
           // the day's other lines (notes that were already there) stay; the rest of what is in the box is the new multi-day text
-          const extras = L.noteLines(L.removeBlock(stored, sp.text));
+          const extras = L.noteLines(L.removeBlock(sheetBaseText, sp.text));   // v16: the words as they were when the day opened (an automatic save may already have changed this day)
           const mine = L.noteLines(text);
           extras.forEach((x) => { const at = mine.findIndex((m) => L.normLine(m) === L.normLine(x)); if (at >= 0) mine.splice(at, 1); });
           const nb = mine.join("\n");
@@ -1245,6 +1332,7 @@
     setNoteText(model, key, noteInput.value);
     saveModelFromEdit(model, id);
     if (sheetSpan === null) tidySpans(id);
+    skipNoteAutoSave = true; dropNoteDraft();
     render(); closeOverlay();
     const again = document.querySelector(`.day[data-date="${key}"]`);
     if (again && overlay.hidden) again.focus();
@@ -1252,7 +1340,7 @@
 
   async function saveInstance(key, id, text) {
     const rules = loadRepeats(id), rid = sheetInst.rid, rule = rules[rid];
-    if (!rule) { closeOverlay(); return; }
+    if (!rule) { skipNoteAutoSave = true; closeOverlay(); return; }
     if (!repeatOn()) {          // "Don't repeat" chosen while changing a repeating note: keep just this day as an ordinary note
       const ans = await askChoice("Stop repeating? This day keeps the note, the other days lose it.", "Stop repeating", "Keep repeating");
       if (ans !== "one") { if (ans === "all") { plan = Object.assign({}, planOrig); refreshPlanUi(); } return; }
@@ -1262,7 +1350,7 @@
     }
     if (!text) return clearSelected();
     const o = L.occursOn(rule, key);
-    const textChanged = !o || text !== o.text.trim(), planChanged = !samePlan(plan, planOrig);
+    const textChanged = !o || text !== boxBase(), planChanged = !samePlan(plan, planOrig);
     if (planChanged) {         // how often / when it ends belongs to the whole series
       const r = ruleFromPlan(rule.start, rule.text);
       if (r.error) { sheetMsg(r.error); return; }
@@ -1273,7 +1361,7 @@
       r.updated = stamp(); rules[rid] = r; saveRepeats(id, rules);
       return finishSheet(key, `Repeating note changed: ${L.describeRule(r)}.`);
     }
-    if (!textChanged) { closeOverlay(); return; }
+    if (!textChanged) { skipNoteAutoSave = true; dropNoteDraft(); closeOverlay(); return; }
     const ans = await askChoice("Change just this one, or the whole series?", "Just this one", "Whole series");
     if (!ans) return;
     rule.exc = rule.exc || {};
@@ -1288,7 +1376,7 @@
     const key = selectedKey, id = sheetCal;
     if (sheetMode === "instance") {
       const rules = loadRepeats(id), rid = sheetInst.rid, rule = rules[rid];
-      if (!rule) { closeOverlay(); return; }
+      if (!rule) { skipNoteAutoSave = true; closeOverlay(); return; }
       const ans = await askChoice("Delete just this one, or the whole series?", "Just this one", "Whole series");
       if (!ans) return;
       if (ans === "one") { rule.exc = rule.exc || {}; rule.exc[key] = { skip: true }; rule.updated = stamp(); rules[rid] = rule; }
@@ -1311,6 +1399,7 @@
     }
     setNoteText(model, key, "");
     saveModelFromEdit(model, id);
+    skipNoteAutoSave = true; dropNoteDraft();
     render(); closeOverlay();
     const again = document.querySelector(`.day[data-date="${key}"]`);
     if (again && overlay.hidden) again.focus();
@@ -1376,7 +1465,12 @@
       refreshCopyUi();
     }, 0);
   });
-  noteInput.addEventListener("input", () => { selTrack = readSelection(); refreshCopyUi(); });
+  noteInput.addEventListener("input", () => { selTrack = readSelection(); refreshCopyUi(); scheduleNoteDraft(); });
+  // v16: the app being hidden or closed saves the open note box (and the diary box) straight away
+  const leaveApp = () => { autoSaveNote(); flushDiary(); };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") leaveApp(); });
+  window.addEventListener("pagehide", leaveApp);
+  window.addEventListener("beforeunload", leaveApp);
 
   function takeSnap() {
     const reading = document.activeElement === noteInput ? readSelection() : selTrack;
@@ -1998,6 +2092,7 @@
   { let saved = null; try { saved = localStorage.getItem(CAL_KEY); } catch { /* ignore */ } cal = viewById(saved) ? saved : "leah"; }
   applyTheme();
   loadModel("leah"); // runs the one-time v1 -> v2 migration for Leah's notes before the first render
+  recoverNoteDraft();
   goToToday();
   refreshSyncUi();
   refreshPhotoDays();
